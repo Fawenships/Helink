@@ -1,4 +1,3 @@
-```dart
 import 'package:flutter/material.dart';
 
 const Color helinkPurple = Color(0xFF24113F);
@@ -783,4 +782,3 @@ class ProfileStat extends StatelessWidget {
     );
   }
 }
-```
