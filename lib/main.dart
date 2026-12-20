@@ -1883,6 +1883,37 @@ class _ProfilePageState extends State<ProfilePage> {
             label: const Text('Se déconnecter'),
           ),
         ),
+        // ---------- AJOUT : signature ----------
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
+          child: Column(
+            children: [
+              Text(
+                'HELINK © 2026',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: grey,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              SizedBox(height: 4),
+              Text(
+                'Idée & CEO : Mettelus Luderson',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: grey),
+              ),
+              SizedBox(height: 2),
+              Text(
+                'Développement : Fawenbert Régis',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: grey),
+              ),
+            ],
+          ),
+        ),
+        // ---------- FIN AJOUT ----------
       ],
     );
   }
