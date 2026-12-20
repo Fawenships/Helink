@@ -719,7 +719,7 @@ class _TestimonialsPageState extends State<TestimonialsPage> {
       content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         for (var i = 0; i < keys.length; i++) TextField(controller: fields[keys[i]], maxLines: i == 0 ? 1 : 3, decoration: InputDecoration(labelText: labels[i])),
       ])),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit')))],
     ));
     if (ok == true && fields['title']!.text.trim().isNotEmpty) {
       try {
@@ -770,11 +770,11 @@ class _TestimonialDetailPageState extends State<TestimonialDetailPage> {
   void initState() { super.initState(); _load(); }
   Future<void> _load() async {
     try {
-      final values = await Future.wait([
+      final values = await Future.wait<Object?>([
         Supabase.instance.client.from('testimonial_comments').select().eq('testimonial_id', _id).order('created_at'),
         Supabase.instance.client.from('testimonial_reactions').select('user_id').eq('testimonial_id', _id).eq('user_id', _communityRepo.userId).maybeSingle(),
       ]);
-      if (mounted) setState(() { _comments = List<Map<String, dynamic>>.from(values[0]); _liked = values[1] != null; _loading = false; });
+      if (mounted) setState(() { _comments = List<Map<String, dynamic>>.from(values[0] as Iterable); _liked = values[1] != null; _loading = false; });
     } catch (e) { if (mounted) { setState(() => _loading = false); _notice(context, e); } }
   }
   Future<void> _send() async {
@@ -854,7 +854,7 @@ class _MentorshipPageState extends State<MentorshipPage> {
         TextField(controller: domains, decoration: InputDecoration(labelText: context.helinkText('domains'))),
         TextField(controller: intro, maxLines: 3, decoration: InputDecoration(labelText: context.helinkText('introduction'))),
       ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('save'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('save')))],
     ));
     if (on == true) {
       try {
@@ -879,7 +879,7 @@ class _MentorshipPageState extends State<MentorshipPage> {
         TextField(controller: domain, decoration: InputDecoration(labelText: context.helinkText('study_domain'))),
         TextField(controller: intro, maxLines: 3, decoration: InputDecoration(labelText: context.helinkText('goal'))),
       ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit')))],
     ));
     if (send == true && domain.text.trim().isNotEmpty) {
       try {
@@ -985,7 +985,7 @@ class _OpportunitiesPageState extends State<OpportunitiesPage> {
         }),
         TextField(controller: url, keyboardType: TextInputType.url, decoration: InputDecoration(labelText: context.helinkText('link'))),
       ])),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit')))],
     )));
     if (submit == true && title.text.trim().isNotEmpty && description.text.trim().isNotEmpty) {
       try {
@@ -1004,7 +1004,7 @@ class _OpportunitiesPageState extends State<OpportunitiesPage> {
     appBar: AppBar(title: Text(context.helinkText('opportunities')), actions: [IconButton(tooltip: context.helinkText('create'), onPressed: _create, icon: const Icon(Icons.add))]),
     body: _loading ? const Center(child: CircularProgressIndicator()) : _rows.isEmpty ? Center(child: Text(context.helinkText('empty'))) : RefreshIndicator(onRefresh: _load, child: ListView(children: _rows.map((r) => ListTile(
       title: Text(r['title'].toString()), subtitle: Text('${r['category']} · ${r['organization']} · ${_shortId(r['author_id'])}\n${r['deadline'] ?? ''}\n${r['description']}', maxLines: 4, overflow: TextOverflow.ellipsis),
-      trailing: Wrap(mainAxisSize: MainAxisSize.min, children: [
+      trailing: Wrap(children: [
         if (r['external_url']?.toString().isNotEmpty == true)
           IconButton(tooltip: context.helinkText('open_link'), onPressed: () => _openUrl(context, r['external_url'].toString()), icon: const Icon(Icons.open_in_new)),
         IconButton(tooltip: context.helinkText('report'), onPressed: () => reportCommunityContent(context, 'opportunity', r['id'].toString()), icon: const Icon(Icons.flag_outlined)),
@@ -1052,7 +1052,7 @@ class _CommunityEventsPageState extends State<CommunityEventsPage> {
           dateText.text = startsAt!.toLocal().toString();
         }),
       ])),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.helinkText('cancel'))), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.helinkText('submit')))],
     )));
     if (submit == true && title.text.trim().isNotEmpty && description.text.trim().isNotEmpty) {
       try {
@@ -1073,7 +1073,7 @@ class _CommunityEventsPageState extends State<CommunityEventsPage> {
     body: _loading ? const Center(child: CircularProgressIndicator()) : _rows.isEmpty ? Center(child: Text(context.helinkText('empty'))) : RefreshIndicator(onRefresh: _load, child: ListView(children: _rows.map((r) => ListTile(
       leading: Icon(r['kind'] == 'event' ? Icons.event : Icons.campaign_outlined),
       title: Text(r['title'].toString()), subtitle: Text('${r['kind']} · ${r['organization']} · ${_shortId(r['author_id'])}\n${r['location']} · ${r['starts_at'] ?? ''}\n${r['description']}', maxLines: 4, overflow: TextOverflow.ellipsis),
-      trailing: Wrap(mainAxisSize: MainAxisSize.min, children: [
+      trailing: Wrap(children: [
         if (r['external_url']?.toString().isNotEmpty == true)
           IconButton(tooltip: context.helinkText('open_link'), onPressed: () => _openUrl(context, r['external_url'].toString()), icon: const Icon(Icons.open_in_new)),
         IconButton(tooltip: context.helinkText('report'), onPressed: () => reportCommunityContent(context, 'event', r['id'].toString()), icon: const Icon(Icons.flag_outlined)),
@@ -1176,11 +1176,11 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   }
   Future<void> _load() async {
     try {
-      final values = await Future.wait([
+      final values = await Future.wait<Object?>([
         _communityRepo.reports(),
         Supabase.instance.client.from('profiles').select('id').count(),
       ]);
-      if (mounted) setState(() { _reports = values[0] as List<Map<String, dynamic>>; _members = values[1] as int; _loading = false; });
+      if (mounted) setState(() { _reports = List<Map<String, dynamic>>.from(values[0] as Iterable); _members = values[1] as int; _loading = false; });
     } catch (e) { if (mounted) { setState(() => _loading = false); _notice(context, e); } }
   }
   Future<void> _resolve(Map<String, dynamic> row, String status, String action) async {
