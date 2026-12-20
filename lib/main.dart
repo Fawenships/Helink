@@ -103,14 +103,360 @@ void showNotice(BuildContext context, String message) {
   );
 }
 
-Future<Map<String, dynamic>?> getProfile(String id) async {
-  final result = await supabase
-      .from('profiles')
-      .select()
-      .eq('id', id)
-      .maybeSingle();
+Future<Map<String, dynamic>?> getProfile(String id, {bool force = false}) {
+  return ProfileStore.instance.get(id, force: force);
+}
 
-  return result;
+// ============================================================
+// SYNCHRONISATION CENTRALISÉE DES PROFILS (cache + Realtime)
+// ============================================================
+
+/// Source unique des profils de l'application.
+///
+/// - Un seul cache : chaque profil n'est demandé qu'une fois à Supabase.
+/// - Les requêtes en double sont fusionnées (une seule requête en vol par id).
+/// - Un abonnement Realtime unique met le cache à jour quand un profil change.
+/// - Toute page qui affiche un profil écoute ce store (voir ProfileBuilder),
+///   donc une modification est visible partout immédiatement.
+class ProfileStore extends ChangeNotifier {
+  ProfileStore._();
+
+  static final ProfileStore instance = ProfileStore._();
+
+  final Map<String, Map<String, dynamic>> _cache = {};
+  final Map<String, Future<Map<String, dynamic>?>> _pending = {};
+  final Set<String> _absent = {};
+
+  RealtimeChannel? _channel;
+
+  // Incrémenté à l'arrêt : ignore les réponses réseau arrivées trop tard
+  // (par exemple après une déconnexion).
+  int _generation = 0;
+
+  /// Lecture instantanée dans le cache (sans réseau).
+  Map<String, dynamic>? peek(String id) => _cache[id];
+
+  /// Retourne le profil (cache d'abord). `force` impose un rechargement.
+  Future<Map<String, dynamic>?> get(String id, {bool force = false}) {
+    if (id.isEmpty) return Future.value(null);
+
+    if (!force) {
+      final cached = _cache[id];
+      if (cached != null) return Future.value(cached);
+
+      if (_absent.contains(id)) return Future.value(null);
+
+      final pending = _pending[id];
+      if (pending != null) return pending;
+    }
+
+    final future = _fetchOne(id, _generation);
+    _pending[id] = future;
+
+    return future.whenComplete(() {
+      if (identical(_pending[id], future)) _pending.remove(id);
+    });
+  }
+
+  Future<Map<String, dynamic>?> _fetchOne(String id, int generation) async {
+    final row = await supabase
+        .from('profiles')
+        .select()
+        .eq('id', id)
+        .maybeSingle();
+
+    if (generation != _generation) return row;
+
+    if (row == null) {
+      _absent.add(id);
+      return null;
+    }
+
+    if (_merge(row)) notifyListeners();
+
+    return _cache[id];
+  }
+
+  /// Déclenche le chargement d'un profil absent du cache (sans attendre).
+  void ensure(String id) {
+    if (id.isEmpty ||
+        _cache.containsKey(id) ||
+        _absent.contains(id) ||
+        _pending.containsKey(id)) {
+      return;
+    }
+
+    unawaited(get(id).then<void>((_) {}, onError: (Object _) {}));
+  }
+
+  /// Charge plusieurs profils en une seule requête (évite le N+1).
+  Future<void> prefetch(Iterable<Object?> ids) async {
+    final missing = ids
+        .where((id) => id != null)
+        .map((id) => id.toString())
+        .where((id) =>
+            id.isNotEmpty && !_cache.containsKey(id) && !_absent.contains(id))
+        .toSet()
+        .toList();
+
+    if (missing.isEmpty) return;
+
+    final generation = _generation;
+    final rows = await _fetchMany(missing);
+
+    if (generation != _generation) return;
+
+    final found = <String>{};
+    var changed = false;
+
+    for (final row in rows) {
+      found.add(row['id'].toString());
+      if (_merge(row)) changed = true;
+    }
+
+    for (final id in missing) {
+      if (!found.contains(id)) _absent.add(id);
+    }
+
+    if (changed) notifyListeners();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchMany(List<String> ids) async {
+    final rows = <Map<String, dynamic>>[];
+
+    // Paquets de 100 pour garder des URL de requête raisonnables.
+    for (var i = 0; i < ids.length; i += 100) {
+      final end = i + 100 > ids.length ? ids.length : i + 100;
+
+      final result = await supabase
+          .from('profiles')
+          .select()
+          .inFilter('id', ids.sublist(i, end));
+
+      rows.addAll(List<Map<String, dynamic>>.from(result));
+    }
+
+    return rows;
+  }
+
+  /// Enregistre un profil connu (après une modification réussie, ou venant
+  /// d'une recherche) et prévient toutes les pages concernées.
+  void put(Map<String, dynamic> row) {
+    if (_merge(row)) notifyListeners();
+  }
+
+  bool _merge(Map<String, dynamic> row) {
+    final id = row['id']?.toString();
+
+    if (id == null || id.isEmpty) return false;
+
+    _absent.remove(id);
+
+    final old = _cache[id];
+    final next = <String, dynamic>{...?old, ...row};
+
+    if (old != null && _sameRow(old, next)) return false;
+
+    _cache[id] = next;
+    return true;
+  }
+
+  bool _sameRow(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (a.length != b.length) return false;
+
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || a[key] != b[key]) return false;
+    }
+
+    return true;
+  }
+
+  /// Recharge les profils déjà connus (après une reconnexion Realtime, pour
+  /// rattraper d'éventuels changements manqués).
+  Future<void> refreshAll() async {
+    final ids = _cache.keys.toList();
+
+    if (ids.isEmpty) return;
+
+    final generation = _generation;
+
+    try {
+      final rows = await _fetchMany(ids);
+
+      if (generation != _generation) return;
+
+      var changed = false;
+
+      for (final row in rows) {
+        if (_merge(row)) changed = true;
+      }
+
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Démarre l'abonnement Realtime (un seul, quel que soit le nombre d'appels).
+  void start() {
+    if (_channel != null) return;
+
+    final channel = supabase.channel(
+      'helink-profiles-${DateTime.now().microsecondsSinceEpoch}',
+    );
+
+    _channel = channel;
+
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: _onRealtimeChange,
+        )
+        .subscribe((status, error) {
+      if (!identical(_channel, channel)) return;
+
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        unawaited(refreshAll());
+      }
+    });
+  }
+
+  void _onRealtimeChange(PostgresChangePayload payload) {
+    if (payload.eventType == PostgresChangeEvent.delete) {
+      final id = payload.oldRecord['id']?.toString();
+
+      if (id != null && _cache.remove(id) != null) {
+        _absent.add(id);
+        notifyListeners();
+      }
+
+      return;
+    }
+
+    final id = payload.newRecord['id']?.toString();
+
+    if (id == null) return;
+
+    // On ne garde que les profils réellement affichés dans l'application.
+    if (!_cache.containsKey(id)) {
+      _absent.remove(id);
+      return;
+    }
+
+    if (_merge(payload.newRecord)) notifyListeners();
+  }
+
+  /// Arrête Realtime et vide le cache (déconnexion / fermeture de l'écran
+  /// principal) : aucun abonnement ne reste actif.
+  Future<void> stop() async {
+    _generation++;
+
+    _cache.clear();
+    _pending.clear();
+    _absent.clear();
+
+    final channel = _channel;
+    _channel = null;
+
+    if (channel != null) {
+      try {
+        await supabase.removeChannel(channel);
+      } catch (_) {}
+    }
+  }
+}
+
+/// Synchronisation des publications : un compteur qui change quand une
+/// publication est ajoutée ou supprimée (par l'utilisateur, ou par un autre
+/// membre via Realtime). Les pages concernées se rechargent en silence.
+class PostsSync {
+  PostsSync._();
+
+  static final PostsSync instance = PostsSync._();
+
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  RealtimeChannel? _channel;
+  Timer? _debounce;
+
+  /// À appeler après une opération réussie sur les publications.
+  void bump() {
+    revision.value++;
+  }
+
+  void start() {
+    if (_channel != null) return;
+
+    final channel = supabase.channel(
+      'helink-posts-${DateTime.now().microsecondsSinceEpoch}',
+    );
+
+    _channel = channel;
+
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'posts',
+          callback: (payload) {
+            // Nos propres ajouts ont déjà déclenché bump() localement.
+            if (payload.eventType == PostgresChangeEvent.insert &&
+                payload.newRecord['user_id'] ==
+                    supabase.auth.currentUser?.id) {
+              return;
+            }
+
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 300), bump);
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> stop() async {
+    _debounce?.cancel();
+    _debounce = null;
+
+    final channel = _channel;
+    _channel = null;
+
+    if (channel != null) {
+      try {
+        await supabase.removeChannel(channel);
+      } catch (_) {}
+    }
+  }
+}
+
+/// Affiche un profil toujours à jour : se reconstruit dès que le ProfileStore
+/// change. `initial` sert de valeur de secours en attendant le chargement.
+class ProfileBuilder extends StatelessWidget {
+  final String userId;
+  final Map<String, dynamic>? initial;
+  final Widget Function(BuildContext context, Map<String, dynamic>? profile)
+      builder;
+
+  const ProfileBuilder({
+    super.key,
+    required this.userId,
+    this.initial,
+    required this.builder,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: ProfileStore.instance,
+      builder: (context, _) {
+        final store = ProfileStore.instance;
+        final cached = store.peek(userId);
+
+        if (cached == null) store.ensure(userId);
+
+        return builder(context, cached ?? initial);
+      },
+    );
+  }
 }
 
 Future<String> uploadImage({
@@ -453,6 +799,25 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int index = 0;
 
+  @override
+  void initState() {
+    super.initState();
+
+    // Abonnements Realtime : démarrés ici, annulés dans dispose().
+    ProfileStore.instance.start();
+    PostsSync.instance.start();
+
+    final user = supabase.auth.currentUser;
+    if (user != null) ProfileStore.instance.ensure(user.id);
+  }
+
+  @override
+  void dispose() {
+    unawaited(ProfileStore.instance.stop());
+    unawaited(PostsSync.instance.stop());
+    super.dispose();
+  }
+
   final pages = const [
     FeedPage(),
     ExplorePage(),
@@ -621,10 +986,16 @@ class _StoriesStripState extends State<StoriesStrip> {
           .gt('expires_at', DateTime.now().toUtc().toIso8601String())
           .order('created_at', ascending: false);
 
+      final list = List<Map<String, dynamic>>.from(result);
+
+      try {
+        await ProfileStore.instance.prefetch(list.map((s) => s['user_id']));
+      } catch (_) {}
+
       if (!mounted) return;
 
       setState(() {
-        stories = List<Map<String, dynamic>>.from(result);
+        stories = list;
         loading = false;
       });
     } catch (_) {
@@ -720,11 +1091,9 @@ class _StoriesStripState extends State<StoriesStrip> {
             ),
           ),
           ...stories.map((story) {
-            return FutureBuilder<Map<String, dynamic>?>(
-              future: storyProfile(story['user_id'].toString()),
-              builder: (context, snapshot) {
-                final profile = snapshot.data;
-
+            return ProfileBuilder(
+              userId: story['user_id'].toString(),
+              builder: (context, profile) {
                 return GestureDetector(
                   onTap: () => openStory(story),
                   child: Padding(
@@ -820,13 +1189,29 @@ class _FeedPageState extends State<FeedPage> {
   List<Map<String, dynamic>> posts = [];
   bool loading = true;
 
+  int _loadId = 0;
+
   @override
   void initState() {
     super.initState();
+    PostsSync.instance.revision.addListener(_onPostsChanged);
     loadPosts();
   }
 
-  Future<void> loadPosts() async {
+  @override
+  void dispose() {
+    PostsSync.instance.revision.removeListener(_onPostsChanged);
+    super.dispose();
+  }
+
+  // Une publication a été ajoutée ou supprimée : rechargement silencieux.
+  void _onPostsChanged() {
+    if (mounted) loadPosts(silent: true);
+  }
+
+  Future<void> loadPosts({bool silent = false}) async {
+    final requestId = ++_loadId;
+
     try {
       final result = await supabase
           .from('posts')
@@ -835,21 +1220,21 @@ class _FeedPageState extends State<FeedPage> {
 
       final list = List<Map<String, dynamic>>.from(result);
 
-      for (final post in list) {
-        post['profile'] = await getProfile(post['user_id'].toString());
-      }
+      // Tous les auteurs en une seule requête (au lieu d'une par publication).
+      await ProfileStore.instance.prefetch(list.map((p) => p['user_id']));
 
-      if (!mounted) return;
+      // Une requête plus récente a pris le relais : on ignore celle-ci.
+      if (!mounted || requestId != _loadId) return;
 
       setState(() {
         posts = list;
         loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _loadId) return;
 
       setState(() => loading = false);
-      showNotice(context, errorText(e));
+      if (!silent) showNotice(context, errorText(e));
     }
   }
 
@@ -881,8 +1266,11 @@ class _FeedPageState extends State<FeedPage> {
             ),
           ...posts.map(
             (post) => PostCard(
+              // La clé garde « j'aime » et compteurs attachés à la bonne
+              // publication quand la liste change.
+              key: ValueKey(post['id']),
               post: post,
-              onChanged: refresh,
+              onChanged: PostsSync.instance.bump,
             ),
           ),
         ],
@@ -1048,8 +1436,6 @@ class _PostCardState extends State<PostCard> {
 
   @override
   Widget build(BuildContext context) {
-    final profile = widget.post['profile'] as Map<String, dynamic>?;
-
     final currentUser = supabase.auth.currentUser?.id;
     final isOwner = widget.post['user_id'] == currentUser;
 
@@ -1058,32 +1444,35 @@ class _PostCardState extends State<PostCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ListTile(
-          leading: UserAvatar(
-            url: avatarUrl(profile),
-            fallback: displayName(profile),
+        ProfileBuilder(
+          userId: widget.post['user_id'].toString(),
+          builder: (context, profile) => ListTile(
+            leading: UserAvatar(
+              url: avatarUrl(profile),
+              fallback: displayName(profile),
+            ),
+            title: Text(
+              displayName(profile),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              '@${username(profile)}',
+              style: const TextStyle(color: grey, fontSize: 12),
+            ),
+            trailing: isOwner
+                ? PopupMenuButton<String>(
+                    onSelected: (value) {
+                      if (value == 'delete') deletePost();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Supprimer'),
+                      ),
+                    ],
+                  )
+                : null,
           ),
-          title: Text(
-            displayName(profile),
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-          subtitle: Text(
-            '@${username(profile)}',
-            style: const TextStyle(color: grey, fontSize: 12),
-          ),
-          trailing: isOwner
-              ? PopupMenuButton<String>(
-                  onSelected: (value) {
-                    if (value == 'delete') deletePost();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: Text('Supprimer'),
-                    ),
-                  ],
-                )
-              : null,
         ),
         if (image.isNotEmpty)
           Image.network(
@@ -1243,6 +1632,9 @@ class _CreatePostPageState extends State<CreatePostPage> {
         'image_url': imageUrl,
       });
 
+      // Accueil et Profil se rechargent automatiquement.
+      PostsSync.instance.bump();
+
       if (!mounted) return;
 
       controller.clear();
@@ -1387,10 +1779,7 @@ class _CommentsPageState extends State<CommentsPage> {
 
       final list = List<Map<String, dynamic>>.from(result);
 
-      for (final comment in list) {
-        comment['profile'] =
-            await getProfile(comment['user_id'].toString());
-      }
+      await ProfileStore.instance.prefetch(list.map((c) => c['user_id']));
 
       if (!mounted) return;
 
@@ -1461,34 +1850,34 @@ class _CommentsPageState extends State<CommentsPage> {
                 ? const Center(child: CircularProgressIndicator())
                 : ListView(
                     children: comments.map((comment) {
-                      final profile =
-                          comment['profile'] as Map<String, dynamic>?;
-
                       final own = comment['user_id'] ==
                           supabase.auth.currentUser?.id;
 
-                      return ListTile(
-                        leading: UserAvatar(
-                          url: avatarUrl(profile),
-                          fallback: displayName(profile),
-                          size: 36,
-                        ),
-                        title: Text(
-                          displayName(profile),
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
+                      return ProfileBuilder(
+                        userId: comment['user_id'].toString(),
+                        builder: (context, profile) => ListTile(
+                          leading: UserAvatar(
+                            url: avatarUrl(profile),
+                            fallback: displayName(profile),
+                            size: 36,
                           ),
+                          title: Text(
+                            displayName(profile),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          subtitle: Text(comment['content'].toString()),
+                          trailing: own
+                              ? IconButton(
+                                  onPressed: () => deleteComment(comment),
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: grey,
+                                  ),
+                                )
+                              : null,
                         ),
-                        subtitle: Text(comment['content'].toString()),
-                        trailing: own
-                            ? IconButton(
-                                onPressed: () => deleteComment(comment),
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  color: grey,
-                                ),
-                              )
-                            : null,
                       );
                     }).toList(),
                   ),
@@ -1569,8 +1958,15 @@ class _ExplorePageState extends State<ExplorePage> {
 
       if (!mounted) return;
 
+      final list = List<Map<String, dynamic>>.from(result);
+
+      // Les profils trouvés alimentent le cache central.
+      for (final row in list) {
+        ProfileStore.instance.put(row);
+      }
+
       setState(() {
-        results = List<Map<String, dynamic>>.from(result);
+        results = list;
         loading = false;
       });
     } catch (e) {
@@ -1612,22 +2008,30 @@ class _ExplorePageState extends State<ExplorePage> {
         if (loading) const LinearProgressIndicator(),
         Expanded(
           child: ListView(
-            children: results.map((profile) {
-              return ListTile(
-                leading: UserAvatar(
-                  url: avatarUrl(profile),
-                  fallback: displayName(profile),
-                ),
-                title: Text(displayName(profile)),
-                subtitle: Text('@${username(profile)}'),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => MemberProfilePage(
-                        profile: profile,
-                      ),
+            children: results.map((found) {
+              return ProfileBuilder(
+                userId: found['id'].toString(),
+                initial: found,
+                builder: (context, live) {
+                  final profile = live ?? found;
+
+                  return ListTile(
+                    leading: UserAvatar(
+                      url: avatarUrl(profile),
+                      fallback: displayName(profile),
                     ),
+                    title: Text(displayName(profile)),
+                    subtitle: Text('@${username(profile)}'),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => MemberProfilePage(
+                            profile: profile,
+                          ),
+                        ),
+                      );
+                    },
                   );
                 },
               );
@@ -1667,7 +2071,15 @@ class MemberProfilePage extends StatelessWidget {
         builder: (context, snapshot) {
           final posts = snapshot.data ?? [];
 
-          return ListView(
+          // Seul l'en-tête réagit aux changements de profil ; la requête des
+          // publications (FutureBuilder) n'est pas relancée.
+          return ProfileBuilder(
+            userId: id,
+            initial: profile,
+            builder: (context, live) {
+              final profile = live ?? this.profile;
+
+              return ListView(
             children: [
               const SizedBox(height: 20),
               Center(
@@ -1739,6 +2151,8 @@ class MemberProfilePage extends StatelessWidget {
                 },
               ),
             ],
+              );
+            },
           );
         },
       ),
@@ -1767,29 +2181,80 @@ class _ProfilePageState extends State<ProfilePage> {
   Uint8List? avatarPreview;
   bool uploadingAvatar = false;
 
+  int _postsRequest = 0;
+
   @override
   void initState() {
     super.initState();
+    ProfileStore.instance.addListener(_onProfilesChanged);
+    PostsSync.instance.revision.addListener(_onPostsChanged);
     loadProfile();
   }
 
-  Future<void> loadProfile() async {
-    final user = supabase.auth.currentUser!;
+  @override
+  void dispose() {
+    ProfileStore.instance.removeListener(_onProfilesChanged);
+    PostsSync.instance.revision.removeListener(_onPostsChanged);
+    super.dispose();
+  }
+
+  // Le cache central a changé (modification, Realtime...) : on l'affiche tout
+  // de suite, sans rechargement manuel.
+  void _onProfilesChanged() {
+    final id = supabase.auth.currentUser?.id;
+
+    if (!mounted || id == null) return;
+
+    final latest = ProfileStore.instance.peek(id);
+
+    if (latest != null && !identical(latest, profile)) {
+      setState(() => profile = latest);
+    }
+  }
+
+  // Publication ajoutée ou supprimée : la grille se met à jour toute seule.
+  void _onPostsChanged() {
+    if (mounted) loadPosts();
+  }
+
+  Future<void> loadPosts() async {
+    final id = supabase.auth.currentUser?.id;
+
+    if (id == null) return;
+
+    final request = ++_postsRequest;
 
     try {
-      final data = await getProfile(user.id);
-
       final result = await supabase
           .from('posts')
           .select()
-          .eq('user_id', user.id)
+          .eq('user_id', id)
           .order('created_at', ascending: false);
+
+      if (!mounted || request != _postsRequest) return;
+
+      setState(() {
+        posts = List<Map<String, dynamic>>.from(result);
+      });
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> loadProfile() async {
+    final id = supabase.auth.currentUser?.id;
+
+    if (id == null) return;
+
+    try {
+      final data = await ProfileStore.instance.get(id, force: true);
+
+      await loadPosts();
 
       if (!mounted) return;
 
       setState(() {
-        profile = data;
-        posts = List<Map<String, dynamic>>.from(result);
+        profile = data ?? profile;
         loading = false;
       });
     } catch (e) {
@@ -1851,13 +2316,25 @@ class _ProfilePageState extends State<ProfilePage> {
 
     if (save == true) {
       try {
-        await supabase.from('profiles').update({
-          'display_name': name.text.trim(),
-          'username': userName.text.trim(),
-          'bio': bio.text.trim(),
-        }).eq('id', supabase.auth.currentUser!.id);
+        final updated = await supabase
+            .from('profiles')
+            .update({
+              'display_name': name.text.trim(),
+              'username': userName.text.trim(),
+              'bio': bio.text.trim(),
+            })
+            .eq('id', supabase.auth.currentUser!.id)
+            .select();
 
-        await loadProfile();
+        if (updated.isEmpty) {
+          throw Exception(
+            'Profil introuvable : les modifications n’ont pas été enregistrées.',
+          );
+        }
+
+        // Cache central : Accueil, Recherche, Messages, Commentaires...
+        // affichent aussitôt le nouveau nom, nom d'utilisateur et biographie.
+        ProfileStore.instance.put(updated.first);
 
         if (mounted) showNotice(context, 'Profil modifié.');
       } catch (e) {
@@ -1932,8 +2409,11 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!mounted) return;
 
       // 4) Mise à jour immédiate de l'avatar affiché
+      // Cache central : la nouvelle photo apparaît partout immédiatement.
+      ProfileStore.instance.put(updated.first);
+
       setState(() {
-        profile = Map<String, dynamic>.from(updated.first);
+        profile = ProfileStore.instance.peek(user.id) ?? profile;
         avatarPreview = null;
         uploadingAvatar = false;
       });
@@ -1963,7 +2443,9 @@ class _ProfilePageState extends State<ProfilePage> {
 
     final name = displayName(profile);
 
-    return ListView(
+    return RefreshIndicator(
+      onRefresh: loadProfile,
+      child: ListView(
       children: [
         const SizedBox(height: 25),
         Center(
@@ -2116,6 +2598,7 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         // ---------- FIN AJOUT ----------
       ],
+      ),
     );
   }
 }
@@ -2158,8 +2641,11 @@ class _InboxPageState extends State<InboxPage> {
             ? conversation['user2_id']
             : conversation['user1_id'];
 
-        conversation['profile'] = await getProfile(otherId.toString());
+        conversation['other_id'] = otherId.toString();
       }
+
+      // Tous les interlocuteurs en une seule requête.
+      await ProfileStore.instance.prefetch(list.map((c) => c['other_id']));
 
       if (!mounted) return;
 
@@ -2265,27 +2751,30 @@ class _InboxPageState extends State<InboxPage> {
                   onRefresh: loadConversations,
                   child: ListView(
                     children: conversations.map((conversation) {
-                      final profile =
-                          conversation['profile'] as Map<String, dynamic>?;
-
-                      return ListTile(
-                        leading: UserAvatar(
-                          url: avatarUrl(profile),
-                          fallback: displayName(profile),
-                        ),
-                        title: Text(displayName(profile)),
-                        subtitle: Text('@${username(profile)}'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ChatPage(
-                                conversation: conversation,
-                                otherProfile: profile ?? {},
-                              ),
+                      return ProfileBuilder(
+                        userId: conversation['other_id'].toString(),
+                        builder: (context, profile) {
+                          return ListTile(
+                            leading: UserAvatar(
+                              url: avatarUrl(profile),
+                              fallback: displayName(profile),
                             ),
-                          ).then((_) => loadConversations());
+                            title: Text(displayName(profile)),
+                            subtitle: Text('@${username(profile)}'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => ChatPage(
+                                    conversation: conversation,
+                                    otherProfile: profile ??
+                                        {'id': conversation['other_id']},
+                                  ),
+                                ),
+                              ).then((_) => loadConversations());
+                            },
+                          );
                         },
                       );
                     }).toList(),
@@ -2333,7 +2822,14 @@ class MemberSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
         .neq('id', supabase.auth.currentUser!.id)
         .limit(20);
 
-    return List<Map<String, dynamic>>.from(result);
+    final list = List<Map<String, dynamic>>.from(result);
+
+    // Les profils trouvés alimentent le cache central.
+    for (final row in list) {
+      ProfileStore.instance.put(row);
+    }
+
+    return list;
   }
 
   @override
@@ -2473,21 +2969,25 @@ class _ChatPageState extends State<ChatPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            UserAvatar(
-              url: avatarUrl(widget.otherProfile),
-              fallback: displayName(widget.otherProfile),
-              size: 36,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                displayName(widget.otherProfile),
-                style: const TextStyle(fontSize: 16),
+        title: ProfileBuilder(
+          userId: widget.otherProfile['id']?.toString() ?? '',
+          initial: widget.otherProfile,
+          builder: (context, profile) => Row(
+            children: [
+              UserAvatar(
+                url: avatarUrl(profile),
+                fallback: displayName(profile),
+                size: 36,
               ),
-            ),
-          ],
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  displayName(profile),
+                  style: const TextStyle(fontSize: 16),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       body: Column(
@@ -2597,14 +3097,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
       final list = List<Map<String, dynamic>>.from(result);
 
-      for (final notification in list) {
-        final actorId = notification['actor_id'];
-
-        if (actorId != null) {
-          notification['profile'] =
-              await getProfile(actorId.toString());
-        }
-      }
+      await ProfileStore.instance.prefetch(list.map((n) => n['actor_id']));
 
       if (!mounted) return;
 
@@ -2665,30 +3158,30 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   onRefresh: loadNotifications,
                   child: ListView(
                     children: notifications.map((notification) {
-                      final profile =
-                          notification['profile'] as Map<String, dynamic>?;
-
                       final unread = notification['read_at'] == null;
 
-                      return ListTile(
-                        tileColor: unread
-                            ? const Color(0xFFF0F7FF)
-                            : background,
-                        leading: UserAvatar(
-                          url: avatarUrl(profile),
-                          fallback: displayName(profile),
+                      return ProfileBuilder(
+                        userId: notification['actor_id']?.toString() ?? '',
+                        builder: (context, profile) => ListTile(
+                          tileColor: unread
+                              ? const Color(0xFFF0F7FF)
+                              : background,
+                          leading: UserAvatar(
+                            url: avatarUrl(profile),
+                            fallback: displayName(profile),
+                          ),
+                          title: Text(
+                            '${displayName(profile)} ${notificationText(notification)}',
+                          ),
+                          trailing: unread
+                              ? const Icon(
+                                  Icons.circle,
+                                  color: blue,
+                                  size: 10,
+                                )
+                              : null,
+                          onTap: () => markAsRead(notification),
                         ),
-                        title: Text(
-                          '${displayName(profile)} ${notificationText(notification)}',
-                        ),
-                        trailing: unread
-                            ? const Icon(
-                                Icons.circle,
-                                color: blue,
-                                size: 10,
-                              )
-                            : null,
-                        onTap: () => markAsRead(notification),
                       );
                     }).toList(),
                   ),
