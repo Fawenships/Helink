@@ -198,14 +198,15 @@ class _AuthPageState extends State<AuthPage> {
     setState(() => loading = true);
 
     try {
-      if (signup) {
-        await supabase.auth.signUp(
-          email: email.text.trim(),
-          password: password.text,
-          data: {
-            'display_name': name.text.trim(),
-          },
-        );
+  if (signup) {
+    await supabase.auth.signUp(
+      email: email.text.trim(),
+      password: password.text,
+      emailRedirectTo: 'https://fawenships.github.io/Helink/',
+      data: {
+        'display_name': name.text.trim(),
+      },
+    );
 
         if (!mounted) return;
 
