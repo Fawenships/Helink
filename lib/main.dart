@@ -1906,7 +1906,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               SizedBox(height: 2),
               Text(
-                'Développement : Fawenbert Régis',
+                'Développement : Ing Fawenbert Régis',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11, color: grey),
               ),
