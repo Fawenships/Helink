@@ -32,7 +32,7 @@ jobs:
         run: flutter pub get
 
       - name: Construire HELINK
-        run: flutter build web --release --base-href /Helink/
+        run: flutter build web --release --base-href /Helink/ --no-wasm-dry-run
 
       - name: Préparer le déploiement
         uses: actions/upload-pages-artifact@v3
