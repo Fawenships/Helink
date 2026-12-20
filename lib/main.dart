@@ -118,10 +118,21 @@ Future<String> uploadImage({
   required Uint8List bytes,
   required String originalName,
   required String userId,
+  String? mimeType,
 }) async {
-  final extension = originalName.contains('.')
+  var extension = originalName.contains('.')
       ? originalName.split('.').last.toLowerCase()
       : 'jpg';
+
+  // Sur Flutter Web, le nom du fichier peut être un identifiant sans
+  // extension fiable : le type MIME fourni par le navigateur fait foi.
+  if (mimeType == 'image/png') {
+    extension = 'png';
+  } else if (mimeType == 'image/webp') {
+    extension = 'webp';
+  } else if (mimeType == 'image/jpeg') {
+    extension = 'jpg';
+  }
 
   const allowed = ['jpg', 'jpeg', 'png', 'webp'];
 
@@ -520,32 +531,63 @@ class UserAvatar extends StatelessWidget {
   final String url;
   final double size;
   final String? fallback;
+  final Uint8List? previewBytes;
 
   const UserAvatar({
     super.key,
     required this.url,
     this.size = 42,
     this.fallback,
+    this.previewBytes,
   });
+
+  Widget _initial() {
+    return Text(
+      (fallback?.isNotEmpty == true ? fallback![0] : 'H').toUpperCase(),
+      style: const TextStyle(
+        color: black,
+        fontWeight: FontWeight.bold,
+      ),
+    );
+  }
+
+  Widget _fallbackBox() {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Center(child: _initial()),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    Widget? image;
+
+    if (previewBytes != null) {
+      // Aperçu local de la photo choisie (avant/pendant l'envoi).
+      image = Image.memory(
+        previewBytes!,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _fallbackBox(),
+      );
+    } else if (url.isNotEmpty) {
+      image = Image.network(
+        url,
+        key: ValueKey(url),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        // Si l'image ne se charge pas : on affiche l'initiale.
+        errorBuilder: (_, __, ___) => _fallbackBox(),
+      );
+    }
+
     return CircleAvatar(
       radius: size / 2,
       backgroundColor: border,
-      backgroundImage: url.isNotEmpty ? NetworkImage(url) : null,
-      child: url.isEmpty
-          ? Text(
-              (fallback?.isNotEmpty == true
-                      ? fallback![0]
-                      : 'H')
-                  .toUpperCase(),
-              style: const TextStyle(
-                color: black,
-                fontWeight: FontWeight.bold,
-              ),
-            )
-          : null,
+      child: image == null ? _initial() : ClipOval(child: image),
     );
   }
 }
@@ -1721,6 +1763,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
   bool loading = true;
 
+  // Photo de profil : aperçu local + état d'envoi
+  Uint8List? avatarPreview;
+  bool uploadingAvatar = false;
+
   @override
   void initState() {
     super.initState();
@@ -1825,12 +1871,17 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> changeAvatar() async {
-    final user = supabase.auth.currentUser!;
+    if (uploadingAvatar) return;
+
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
 
     try {
       final file = await picker.pickImage(
         source: ImageSource.gallery,
         imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
       );
 
       if (file == null) return;
@@ -1841,22 +1892,62 @@ class _ProfilePageState extends State<ProfilePage> {
         throw Exception('Photo limitée à 5 Mo.');
       }
 
+      if (!mounted) return;
+
+      // Aperçu immédiat + indicateur de chargement
+      setState(() {
+        avatarPreview = bytes;
+        uploadingAvatar = true;
+      });
+
+      // 1) Envoi dans le bucket Storage « avatars »
       final url = await uploadImage(
         bucket: 'avatars',
         bytes: bytes,
         originalName: file.name,
         userId: user.id,
+        mimeType: file.mimeType,
       );
 
-      await supabase.from('profiles').update({
-        'avatar_url': url,
-      }).eq('id', user.id);
+      // 2) Enregistrement de l'URL dans profiles.avatar_url
+      final updated = await supabase
+          .from('profiles')
+          .update({'avatar_url': url})
+          .eq('id', user.id)
+          .select();
 
-      await loadProfile();
+      if (updated.isEmpty) {
+        throw Exception(
+          'Profil introuvable : la photo n’a pas pu être enregistrée.',
+        );
+      }
 
-      if (mounted) showNotice(context, 'Photo de profil modifiée.');
+      // 3) Pré-chargement de l'image distante pour éviter un « clignotement »
+      if (mounted) {
+        try {
+          await precacheImage(NetworkImage(url), context);
+        } catch (_) {}
+      }
+
+      if (!mounted) return;
+
+      // 4) Mise à jour immédiate de l'avatar affiché
+      setState(() {
+        profile = Map<String, dynamic>.from(updated.first);
+        avatarPreview = null;
+        uploadingAvatar = false;
+      });
+
+      showNotice(context, 'Photo de profil modifiée.');
     } catch (e) {
-      if (mounted) showNotice(context, errorText(e));
+      if (!mounted) return;
+
+      setState(() {
+        avatarPreview = null;
+        uploadingAvatar = false;
+      });
+
+      showNotice(context, errorText(e));
     }
   }
 
@@ -1884,7 +1975,27 @@ class _ProfilePageState extends State<ProfilePage> {
                   url: avatarUrl(profile),
                   size: 100,
                   fallback: name,
+                  previewBytes: avatarPreview,
                 ),
+                if (uploadingAvatar)
+                  Positioned.fill(
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.black38,
+                      ),
+                      child: const Center(
+                        child: SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 const Positioned(
                   right: 0,
                   bottom: 0,
