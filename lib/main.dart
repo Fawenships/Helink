@@ -54,7 +54,7 @@ class HelinkApp extends StatelessWidget {
           centerTitle: false,
         ),
       ),
-      home: const AuthGate(),
+      home: const SplashScreen(),
     );
   }
 }
@@ -155,6 +155,96 @@ Future<String> uploadImage({
 // ============================================================
 // AUTHENTIFICATION
 // ============================================================
+
+// ---------- AJOUT : écran de démarrage (Splash Screen) ----------
+
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _fade;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+
+    _fade = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOut,
+    );
+
+    _controller.forward();
+
+    // Après 2 secondes : AuthGate choisit la bonne page
+    // (accueil si connecté, connexion sinon).
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+
+      Navigator.of(context).pushReplacement(
+        PageRouteBuilder(
+          transitionDuration: const Duration(milliseconds: 500),
+          pageBuilder: (_, __, ___) => const AuthGate(),
+          transitionsBuilder: (_, animation, __, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+        ),
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: background,
+      body: Center(
+        child: FadeTransition(
+          opacity: _fade,
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.people_alt_outlined,
+                size: 55,
+                color: black,
+              ),
+              SizedBox(height: 12),
+              Text(
+                'HELINK',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 3,
+                  color: black,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------- FIN AJOUT ----------
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -1906,7 +1996,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               SizedBox(height: 2),
               Text(
-                'Développement : Ing Fawenbert Régis',
+                'Développement : Fawenbert Régis',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11, color: grey),
               ),
