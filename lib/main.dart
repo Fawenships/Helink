@@ -1,22 +1,20 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'supabase_config.dart';
 
 // ==========================================
-// COULEURS HELINK — STYLE INSTAGRAM
+// HELINK — IDENTITÉ VISUELLE
 // ==========================================
 
-const Color helinkBlack = Color(0xFF262626);
-const Color helinkGrey = Color(0xFF8E8E8E);
-const Color helinkBorder = Color(0xFFDBDBDB);
-const Color helinkBlue = Color(0xFF0095F6);
-const Color helinkRed = Color(0xFFFF3040);
-const Color helinkWhite = Colors.white;
-const Color helinkBackground = Colors.white;
+const Color black = Color(0xFF262626);
+const Color grey = Color(0xFF8E8E8E);
+const Color border = Color(0xFFDBDBDB);
+const Color blue = Color(0xFF0095F6);
+const Color red = Color(0xFFFF3040);
+const Color background = Colors.white;
 
-const List<Color> storyGradient = [
+const List<Color> instagramGradient = [
   Color(0xFFFFD600),
   Color(0xFFFF7A00),
   Color(0xFFFF0069),
@@ -37,35 +35,21 @@ Future<void> main() async {
     await Supabase.initialize(
       url: supabaseUrl,
       publishableKey: supabasePublishableKey,
-    ).timeout(const Duration(seconds: 15));
+    );
 
     runApp(const HelinkApp());
   } catch (e) {
-    runApp(StartupErrorApp(error: e.toString()));
-  }
-}
-
-class StartupErrorApp extends StatelessWidget {
-  final String error;
-
-  const StartupErrorApp({super.key, required this.error});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
+    runApp(MaterialApp(
       debugShowCheckedModeBanner: false,
       home: Scaffold(
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
-              'HELINK ne peut pas démarrer.\n\n$error',
-              textAlign: TextAlign.center,
-            ),
+            child: Text('Erreur de connexion : $e'),
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -83,22 +67,14 @@ class HelinkApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        scaffoldBackgroundColor: helinkWhite,
+        scaffoldBackgroundColor: background,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: helinkBlue,
-          primary: helinkBlue,
-          surface: helinkWhite,
+          seedColor: blue,
+          primary: blue,
+          surface: background,
         ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: helinkWhite,
-          foregroundColor: helinkBlack,
-          elevation: 0,
-          surfaceTintColor: helinkWhite,
-        ),
-        dividerColor: helinkBorder,
-        textTheme: const TextTheme(
-          bodyMedium: TextStyle(color: helinkBlack),
-        ),
+        fontFamily: 'Roboto',
+        dividerColor: border,
       ),
       home: const AuthGate(),
     );
@@ -141,7 +117,7 @@ class _AuthPageState extends State<AuthPage> {
 
   bool registering = false;
   bool loading = false;
-  bool hidePassword = true;
+  bool hidden = true;
 
   @override
   void dispose() {
@@ -151,7 +127,7 @@ class _AuthPageState extends State<AuthPage> {
     super.dispose();
   }
 
-  void message(String text) {
+  void showMessage(String text) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(text)),
     );
@@ -159,12 +135,15 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> submit() async {
     final mail = email.text.trim();
-    final pass = password.text;
+    final pass = password.text.trim();
 
-    if (mail.isEmpty ||
-        pass.length < 6 ||
-        (registering && name.text.trim().isEmpty)) {
-      message('Vérifie les informations saisies.');
+    if (mail.isEmpty || pass.length < 6) {
+      showMessage('Vérifie ton adresse e-mail et ton mot de passe.');
+      return;
+    }
+
+    if (registering && name.text.trim().isEmpty) {
+      showMessage('Entre ton nom complet.');
       return;
     }
 
@@ -181,7 +160,7 @@ class _AuthPageState extends State<AuthPage> {
         );
 
         if (result.session == null && mounted) {
-          message(
+          showMessage(
             'Compte créé. Vérifie ton e-mail pour confirmer ton inscription.',
           );
         }
@@ -192,109 +171,86 @@ class _AuthPageState extends State<AuthPage> {
         );
       }
     } catch (e) {
-      message('Erreur : $e');
+      showMessage('Erreur : $e');
     } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
+      if (mounted) setState(() => loading = false);
     }
-  }
-
-  InputDecoration decoration(String label, IconData icon) {
-    return InputDecoration(
-      labelText: label,
-      prefixIcon: Icon(icon, color: helinkGrey),
-      filled: true,
-      fillColor: const Color(0xFFFAFAFA),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: helinkBorder),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: helinkBorder),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: helinkBlue),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: helinkWhite,
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(25),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 390),
+            constraints: const BoxConstraints(maxWidth: 380),
             child: Column(
               children: [
-                const SizedBox(height: 35),
+                const SizedBox(height: 45),
+
+                const Icon(
+                  Icons.camera_alt_outlined,
+                  size: 55,
+                  color: black,
+                ),
+
+                const SizedBox(height: 12),
 
                 const Text(
                   'HELINK',
                   style: TextStyle(
-                    fontSize: 42,
+                    fontSize: 38,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 2,
-                    color: helinkBlack,
                   ),
                 ),
 
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
 
                 const Text(
                   'One Community. Generations Connected.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: helinkGrey),
+                  style: TextStyle(color: grey),
                 ),
 
-                const SizedBox(height: 42),
+                const SizedBox(height: 40),
 
                 if (registering) ...[
-                  TextField(
-                    controller: name,
-                    decoration: decoration(
-                      'Nom complet',
-                      Icons.person_outline,
-                    ),
+                  authField(
+                    name,
+                    'Nom complet',
+                    Icons.person_outline,
                   ),
                   const SizedBox(height: 12),
                 ],
 
-                TextField(
-                  controller: email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: decoration(
-                    'Adresse e-mail',
-                    Icons.email_outlined,
-                  ),
+                authField(
+                  email,
+                  'Adresse e-mail',
+                  Icons.email_outlined,
                 ),
 
                 const SizedBox(height: 12),
 
                 TextField(
                   controller: password,
-                  obscureText: hidePassword,
-                  decoration: decoration(
-                    'Mot de passe',
-                    Icons.lock_outline,
-                  ).copyWith(
+                  obscureText: hidden,
+                  decoration: InputDecoration(
+                    hintText: 'Mot de passe',
+                    prefixIcon: const Icon(Icons.lock_outline),
                     suffixIcon: IconButton(
                       onPressed: () {
-                        setState(() {
-                          hidePassword = !hidePassword;
-                        });
+                        setState(() => hidden = !hidden);
                       },
                       icon: Icon(
-                        hidePassword
+                        hidden
                             ? Icons.visibility_outlined
                             : Icons.visibility_off_outlined,
-                        color: helinkGrey,
                       ),
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(9),
                     ),
                   ),
                 ),
@@ -303,15 +259,15 @@ class _AuthPageState extends State<AuthPage> {
 
                 SizedBox(
                   width: double.infinity,
-                  height: 46,
+                  height: 48,
                   child: FilledButton(
+                    onPressed: loading ? null : submit,
                     style: FilledButton.styleFrom(
-                      backgroundColor: helinkBlue,
+                      backgroundColor: blue,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(9),
                       ),
                     ),
-                    onPressed: loading ? null : submit,
                     child: loading
                         ? const CircularProgressIndicator(
                             color: Colors.white,
@@ -328,15 +284,12 @@ class _AuthPageState extends State<AuthPage> {
 
                 TextButton(
                   onPressed: () {
-                    setState(() {
-                      registering = !registering;
-                    });
+                    setState(() => registering = !registering);
                   },
                   child: Text(
                     registering
                         ? 'J’ai déjà un compte'
                         : 'Créer un compte',
-                    style: const TextStyle(color: helinkBlue),
                   ),
                 ),
               ],
@@ -346,10 +299,27 @@ class _AuthPageState extends State<AuthPage> {
       ),
     );
   }
+
+  Widget authField(
+    TextEditingController controller,
+    String hint,
+    IconData icon,
+  ) {
+    return TextField(
+      controller: controller,
+      decoration: InputDecoration(
+        hintText: hint,
+        prefixIcon: Icon(icon),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+        ),
+      ),
+    );
+  }
 }
 
 // ==========================================
-// NAVIGATION PRINCIPALE
+// NAVIGATION
 // ==========================================
 
 class MainShell extends StatefulWidget {
@@ -361,37 +331,38 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int index = 0;
+  int refreshVersion = 0;
 
-  final feedKey = GlobalKey<FeedPageState>();
+  void refreshFeed() {
+    setState(() => refreshVersion++);
+  }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
-      FeedPage(key: feedKey),
+      FeedPage(
+        key: ValueKey(refreshVersion),
+      ),
       const ExplorePage(),
-      const CreatePostPage(),
+      CreatePostPage(onPublished: refreshFeed),
       const InboxPage(),
       const ProfilePage(),
     ];
 
     return Scaffold(
       appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
         title: const Text(
           'HELINK',
           style: TextStyle(
-            fontSize: 25,
+            fontSize: 27,
             fontWeight: FontWeight.w900,
             letterSpacing: 1,
-            color: helinkBlack,
+            color: black,
           ),
         ),
         actions: [
-          IconButton(
-            onPressed: () {
-              feedKey.currentState?.reload();
-            },
-            icon: const Icon(Icons.refresh),
-          ),
           IconButton(
             onPressed: () {
               Navigator.push(
@@ -401,7 +372,11 @@ class _MainShellState extends State<MainShell> {
                 ),
               );
             },
-            icon: const Icon(Icons.favorite_border),
+            icon: const Icon(
+              Icons.favorite_border,
+              color: black,
+              size: 27,
+            ),
           ),
           const SizedBox(width: 8),
         ],
@@ -409,7 +384,7 @@ class _MainShellState extends State<MainShell> {
 
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 650),
           child: IndexedStack(
             index: index,
             children: pages,
@@ -417,48 +392,56 @@ class _MainShellState extends State<MainShell> {
         ),
       ),
 
-      bottomNavigationBar: NavigationBar(
-        height: 65,
-        backgroundColor: helinkWhite,
-        indicatorColor: Colors.transparent,
-        selectedIndex: index,
-        onDestinationSelected: (value) {
-          setState(() => index = value);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Accueil',
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(
+            top: BorderSide(color: border),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.search),
-            selectedIcon: Icon(Icons.search),
-            label: 'Découvrir',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.add_box_outlined),
-            selectedIcon: Icon(Icons.add_box),
-            label: 'Publier',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
-            label: 'Messages',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: 'Profil',
-          ),
-        ],
+        ),
+        child: NavigationBar(
+          height: 62,
+          backgroundColor: Colors.white,
+          indicatorColor: Colors.transparent,
+          selectedIndex: index,
+          onDestinationSelected: (value) {
+            setState(() => index = value);
+          },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined, color: black),
+              selectedIcon: Icon(Icons.home, color: black),
+              label: 'Accueil',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.search, color: black),
+              selectedIcon: Icon(Icons.search, color: blue),
+              label: 'Recherche',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.add_box_outlined, color: black),
+              selectedIcon: Icon(Icons.add_box, color: black),
+              label: 'Publier',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.chat_bubble_outline, color: black),
+              selectedIcon: Icon(Icons.chat_bubble, color: black),
+              label: 'Messages',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.person_outline, color: black),
+              selectedIcon: Icon(Icons.person, color: black),
+              label: 'Profil',
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 // ==========================================
-// STORIES
+// STORIES VISUELLES
 // ==========================================
 
 class StoriesStrip extends StatelessWidget {
@@ -466,64 +449,59 @@ class StoriesStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const labels = [
+    const names = [
       'Votre story',
-      'Étudiants',
-      'Alumni',
       'Campus',
+      'Étudiants',
       'Projets',
+      'Communauté',
     ];
 
-    return Container(
+    return SizedBox(
       height: 112,
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      decoration: const BoxDecoration(
-        color: helinkWhite,
-        border: Border(
-          bottom: BorderSide(color: helinkBorder),
-        ),
-      ),
-      child: ListView.separated(
+      child: ListView.builder(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        itemCount: labels.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 16),
-        itemBuilder: (context, i) {
+        padding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 10,
+        ),
+        itemCount: names.length,
+        itemBuilder: (context, index) {
           return SizedBox(
-            width: 65,
+            width: 75,
             child: Column(
               children: [
                 Container(
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    gradient: i == 0
+                    gradient: index == 0
                         ? null
                         : const LinearGradient(
-                            colors: storyGradient,
+                            colors: instagramGradient,
                           ),
-                    border: i == 0
-                        ? Border.all(color: helinkBorder)
+                    border: index == 0
+                        ? Border.all(color: border)
                         : null,
                   ),
                   child: CircleAvatar(
-                    radius: 27,
+                    radius: 28,
                     backgroundColor: Colors.white,
                     child: CircleAvatar(
-                      radius: 24,
+                      radius: 25,
                       backgroundColor: const Color(0xFFF2F2F2),
                       child: Icon(
-                        i == 0
+                        index == 0
                             ? Icons.add
                             : Icons.person_outline,
-                        color: helinkBlack,
+                        color: black,
                       ),
                     ),
                   ),
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  labels[i],
+                  names[index],
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 11),
@@ -538,17 +516,17 @@ class StoriesStrip extends StatelessWidget {
 }
 
 // ==========================================
-// FIL D'ACTUALITÉ
+// ACCUEIL
 // ==========================================
 
 class FeedPage extends StatefulWidget {
   const FeedPage({super.key});
 
   @override
-  FeedPageState createState() => FeedPageState();
+  State<FeedPage> createState() => _FeedPageState();
 }
 
-class FeedPageState extends State<FeedPage> {
+class _FeedPageState extends State<FeedPage> {
   late Future<List<Map<String, dynamic>>> future;
 
   @override
@@ -558,42 +536,30 @@ class FeedPageState extends State<FeedPage> {
   }
 
   Future<List<Map<String, dynamic>>> loadPosts() async {
-    return await supabase
+    final response = await supabase
         .from('posts')
-        .select()
+        .select('*, profiles(display_name, username, avatar_url)')
         .order('created_at', ascending: false)
-        .limit(15)
-        .timeout(const Duration(seconds: 15));
+        .limit(25);
+
+    return List<Map<String, dynamic>>.from(response);
   }
 
-  void reload() {
-    setState(() {
-      future = loadPosts();
-    });
-  }
-
-  Future<void> refresh() async {
-    reload();
+  Future<void> reload() async {
+    setState(() => future = loadPosts());
     await future;
   }
 
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
-      onRefresh: refresh,
+      onRefresh: reload,
       child: FutureBuilder<List<Map<String, dynamic>>>(
         future: future,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const ListView(
-              children: [
-                SizedBox(height: 180),
-                Center(
-                  child: CircularProgressIndicator(
-                    color: helinkBlue,
-                  ),
-                ),
-              ],
+            return const Center(
+              child: CircularProgressIndicator(color: blue),
             );
           }
 
@@ -601,13 +567,9 @@ class FeedPageState extends State<FeedPage> {
             return ListView(
               children: [
                 const SizedBox(height: 100),
-                const Icon(
-                  Icons.cloud_off_outlined,
-                  size: 45,
-                  color: helinkGrey,
-                ),
+                const Icon(Icons.cloud_off, size: 45, color: grey),
                 const Center(
-                  child: Text('Impossible de charger les publications.'),
+                  child: Text('Impossible de charger le fil.'),
                 ),
                 Center(
                   child: TextButton(
@@ -625,25 +587,21 @@ class FeedPageState extends State<FeedPage> {
             children: [
               const StoriesStrip(),
 
-              const Padding(
-                padding: EdgeInsets.fromLTRB(14, 16, 14, 5),
-                child: Text(
-                  'Fil d’actualité',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
+              const Divider(height: 1),
 
               if (posts.isEmpty)
                 const EmptyPanel(
-                  icon: Icons.photo_camera_outlined,
-                  title: 'Aucune publication',
-                  subtitle: 'Partage la première publication de HELINK.',
-                )
-              else
-                ...posts.map((post) => PostCard(post: post)),
+                  icon: Icons.camera_alt_outlined,
+                  title: 'Bienvenue sur HELINK',
+                  subtitle: 'Sois le premier à partager une publication.',
+                ),
+
+              ...posts.map(
+                (post) => PostCard(
+                  post: post,
+                  onChanged: reload,
+                ),
+              ),
             ],
           );
         },
@@ -653,15 +611,17 @@ class FeedPageState extends State<FeedPage> {
 }
 
 // ==========================================
-// PUBLICATIONS
+// PUBLICATION
 // ==========================================
 
 class PostCard extends StatefulWidget {
   final Map<String, dynamic> post;
+  final VoidCallback onChanged;
 
   const PostCard({
     super.key,
     required this.post,
+    required this.onChanged,
   });
 
   @override
@@ -670,11 +630,41 @@ class PostCard extends StatefulWidget {
 
 class _PostCardState extends State<PostCard> {
   bool liked = false;
+  bool loading = true;
   bool busy = false;
+  int likesCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    loadLikes();
+  }
+
+  Future<void> loadLikes() async {
+    try {
+      final user = supabase.auth.currentUser!;
+
+      final response = await supabase
+          .from('likes')
+          .select('user_id')
+          .eq('post_id', widget.post['id']);
+
+      final rows = List<Map<String, dynamic>>.from(response);
+
+      if (!mounted) return;
+
+      setState(() {
+        likesCount = rows.length;
+        liked = rows.any((row) => row['user_id'] == user.id);
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loading = false);
+    }
+  }
 
   Future<void> toggleLike() async {
     final user = supabase.auth.currentUser;
-
     if (user == null || busy) return;
 
     setState(() => busy = true);
@@ -692,76 +682,76 @@ class _PostCardState extends State<PostCard> {
         });
       }
 
-      if (mounted) {
-        setState(() => liked = !liked);
-      }
+      if (!mounted) return;
+
+      setState(() {
+        liked = !liked;
+        likesCount += liked ? 1 : -1;
+      });
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Impossible : $e')),
+          SnackBar(content: Text('Erreur : $e')),
         );
       }
     } finally {
-      if (mounted) {
-        setState(() => busy = false);
-      }
+      if (mounted) setState(() => busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final profile = widget.post['profiles'] is Map
+        ? Map<String, dynamic>.from(widget.post['profiles'])
+        : <String, dynamic>{};
+
+    final name = profile['display_name']?.toString().trim().isNotEmpty == true
+        ? profile['display_name'].toString()
+        : 'Membre HELINK';
+
+    final avatar = profile['avatar_url']?.toString() ?? '';
     final content = widget.post['content']?.toString() ?? '';
     final image = widget.post['image_url']?.toString() ?? '';
-
-    final user = supabase.auth.currentUser;
-
-    final display =
-        user?.userMetadata?['display_name']?.toString() ??
-            'Membre HELINK';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: const BoxDecoration(
-        color: helinkWhite,
+        color: Colors.white,
         border: Border(
-          bottom: BorderSide(color: helinkBorder),
+          bottom: BorderSide(color: border),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                const CircleAvatar(
-                  radius: 18,
-                  backgroundColor: Color(0xFFF2F2F2),
-                  child: Icon(
-                    Icons.person,
-                    color: helinkBlack,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    display,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                const Icon(Icons.more_horiz),
-              ],
+          ListTile(
+            leading: UserAvatar(
+              image: avatar,
+              radius: 19,
             ),
+            title: Text(
+              name,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+              ),
+            ),
+            subtitle: Text(
+              '@${profile['username'] ?? 'membre'}',
+              style: const TextStyle(fontSize: 12, color: grey),
+            ),
+            trailing: const Icon(Icons.more_horiz),
           ),
 
           if (content.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 5, 14, 12),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
               child: Text(
                 content,
-                style: const TextStyle(fontSize: 15),
+                style: const TextStyle(
+                  fontSize: 15,
+                  height: 1.4,
+                ),
               ),
             ),
 
@@ -770,43 +760,35 @@ class _PostCardState extends State<PostCard> {
               image,
               width: double.infinity,
               fit: BoxFit.cover,
-              loadingBuilder: (context, child, progress) {
-                if (progress == null) return child;
-
-                return const SizedBox(
-                  height: 220,
-                  child: Center(
-                    child: CircularProgressIndicator(),
-                  ),
-                );
-              },
-              errorBuilder: (_, __, ___) {
-                return const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text('Image non disponible'),
-                );
-              },
+              errorBuilder: (_, __, ___) => const SizedBox(
+                height: 180,
+                child: Center(child: Text('Image indisponible')),
+              ),
             ),
 
           Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 8,
-              vertical: 5,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 7),
             child: Row(
               children: [
                 IconButton(
                   onPressed: busy ? null : toggleLike,
                   icon: Icon(
-                    liked
-                        ? Icons.favorite
-                        : Icons.favorite_border,
-                    color: liked ? helinkRed : helinkBlack,
+                    liked ? Icons.favorite : Icons.favorite_border,
+                    color: liked ? red : black,
                     size: 27,
                   ),
                 ),
                 IconButton(
-                  onPressed: () {},
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CommentsPage(
+                          postId: widget.post['id'].toString(),
+                        ),
+                      ),
+                    );
+                  },
                   icon: const Icon(
                     Icons.mode_comment_outlined,
                     size: 25,
@@ -814,24 +796,215 @@ class _PostCardState extends State<PostCard> {
                 ),
                 IconButton(
                   onPressed: () {},
-                  icon: const Icon(Icons.send_outlined),
+                  icon: const Icon(Icons.send_outlined, size: 25),
                 ),
                 const Spacer(),
-                IconButton(
-                  onPressed: () {},
-                  icon: const Icon(Icons.bookmark_border),
-                ),
+                const Icon(Icons.bookmark_border, size: 25),
+                const SizedBox(width: 10),
               ],
             ),
           ),
 
-          const Padding(
-            padding: EdgeInsets.fromLTRB(14, 0, 14, 12),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
             child: Text(
-              'J’aime  •  Commenter',
-              style: TextStyle(
+              loading
+                  ? 'Chargement des J’aime...'
+                  : '$likesCount J’aime',
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ==========================================
+// COMMENTAIRES
+// ==========================================
+
+class CommentsPage extends StatefulWidget {
+  final String postId;
+
+  const CommentsPage({
+    super.key,
+    required this.postId,
+  });
+
+  @override
+  State<CommentsPage> createState() => _CommentsPageState();
+}
+
+class _CommentsPageState extends State<CommentsPage> {
+  final controller = TextEditingController();
+  bool sending = false;
+
+  Future<List<Map<String, dynamic>>> loadComments() async {
+    final response = await supabase
+        .from('comments')
+        .select('*, profiles(display_name, username, avatar_url)')
+        .eq('post_id', widget.postId)
+        .order('created_at');
+
+    return List<Map<String, dynamic>>.from(response);
+  }
+
+  late Future<List<Map<String, dynamic>>> future = loadComments();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> sendComment() async {
+    final text = controller.text.trim();
+    final user = supabase.auth.currentUser;
+
+    if (text.isEmpty || user == null || sending) return;
+
+    setState(() => sending = true);
+
+    try {
+      await supabase.from('comments').insert({
+        'post_id': widget.postId,
+        'user_id': user.id,
+        'content': text,
+      });
+
+      controller.clear();
+
+      if (mounted) {
+        setState(() => future = loadComments());
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur : $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Commentaires',
+          style: TextStyle(color: black),
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: FutureBuilder<List<Map<String, dynamic>>>(
+              future: future,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(
+                    child: CircularProgressIndicator(color: blue),
+                  );
+                }
+
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Text('Erreur : ${snapshot.error}'),
+                  );
+                }
+
+                final comments = snapshot.data ?? [];
+
+                if (comments.isEmpty) {
+                  return const EmptyPanel(
+                    icon: Icons.chat_bubble_outline,
+                    title: 'Aucun commentaire',
+                    subtitle: 'Commence la conversation.',
+                  );
+                }
+
+                return ListView.builder(
+                  itemCount: comments.length,
+                  itemBuilder: (context, index) {
+                    final item = comments[index];
+                    final profile = item['profiles'] is Map
+                        ? Map<String, dynamic>.from(item['profiles'])
+                        : <String, dynamic>{};
+
+                    return ListTile(
+                      leading: UserAvatar(
+                        image: profile['avatar_url']?.toString() ?? '',
+                        radius: 19,
+                      ),
+                      title: Text(
+                        profile['display_name']?.toString() ??
+                            'Membre HELINK',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        item['content']?.toString() ?? '',
+                      ),
+                      trailing: item['user_id'] ==
+                              supabase.auth.currentUser?.id
+                          ? IconButton(
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                color: grey,
+                              ),
+                              onPressed: () async {
+                                await supabase
+                                    .from('comments')
+                                    .delete()
+                                    .eq('id', item['id']);
+
+                                if (mounted) {
+                                  setState(() => future = loadComments());
+                                }
+                              },
+                            )
+                          : null,
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      decoration: InputDecoration(
+                        hintText: 'Ajouter un commentaire...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(25),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: sending ? null : sendComment,
+                    icon: const Icon(
+                      Icons.send,
+                      color: blue,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -846,7 +1019,12 @@ class _PostCardState extends State<PostCard> {
 // ==========================================
 
 class CreatePostPage extends StatefulWidget {
-  const CreatePostPage({super.key});
+  final VoidCallback onPublished;
+
+  const CreatePostPage({
+    super.key,
+    required this.onPublished,
+  });
 
   @override
   State<CreatePostPage> createState() => _CreatePostPageState();
@@ -854,7 +1032,6 @@ class CreatePostPage extends StatefulWidget {
 
 class _CreatePostPageState extends State<CreatePostPage> {
   final controller = TextEditingController();
-
   bool loading = false;
 
   @override
@@ -878,11 +1055,12 @@ class _CreatePostPageState extends State<CreatePostPage> {
       });
 
       controller.clear();
+      widget.onPublished();
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Publication partagée.'),
+            content: Text('Publication partagée avec la communauté.'),
           ),
         );
       }
@@ -893,38 +1071,50 @@ class _CreatePostPageState extends State<CreatePostPage> {
         );
       }
     } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
+      if (mounted) setState(() => loading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final user = supabase.auth.currentUser;
+    final name = user?.userMetadata?['display_name']?.toString() ??
+        'Membre HELINK';
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(18),
       children: [
         const Text(
-          'Nouvelle publication',
+          'Créer une publication',
           style: TextStyle(
-            fontSize: 22,
+            fontSize: 23,
             fontWeight: FontWeight.bold,
           ),
+        ),
+
+        const SizedBox(height: 22),
+
+        Row(
+          children: [
+            const UserAvatar(image: '', radius: 23),
+            const SizedBox(width: 12),
+            Text(
+              name,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ],
         ),
 
         const SizedBox(height: 20),
 
         TextField(
           controller: controller,
-          minLines: 6,
-          maxLines: 10,
+          minLines: 7,
+          maxLines: 12,
           decoration: InputDecoration(
-            hintText: 'Que souhaites-tu partager ?',
-            filled: true,
-            fillColor: const Color(0xFFFAFAFA),
+            hintText: 'Que souhaites-tu partager avec la communauté ?',
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: helinkBorder),
+              borderRadius: BorderRadius.circular(12),
             ),
           ),
         ),
@@ -932,11 +1122,14 @@ class _CreatePostPageState extends State<CreatePostPage> {
         const SizedBox(height: 18),
 
         SizedBox(
-          height: 46,
+          height: 48,
           child: FilledButton(
             onPressed: loading ? null : publish,
             style: FilledButton.styleFrom(
-              backgroundColor: helinkBlue,
+              backgroundColor: blue,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(9),
+              ),
             ),
             child: Text(
               loading ? 'Publication...' : 'Partager',
@@ -949,7 +1142,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
 }
 
 // ==========================================
-// DÉCOUVRIR
+// RECHERCHE
 // ==========================================
 
 class ExplorePage extends StatefulWidget {
@@ -960,132 +1153,133 @@ class ExplorePage extends StatefulWidget {
 }
 
 class _ExplorePageState extends State<ExplorePage> {
-  final search = TextEditingController();
-
+  final controller = TextEditingController();
   Timer? debounce;
 
-  late Future<List<Map<String, dynamic>>> results;
+  List<Map<String, dynamic>> people = [];
+  bool loading = true;
+  String? error;
 
   @override
   void initState() {
     super.initState();
-
-    results = loadProfiles('');
+    search('');
   }
 
-  Future<List<Map<String, dynamic>>> loadProfiles(String query) async {
-    final request = supabase
-        .from('profiles')
-        .select('id, display_name, username, bio');
+  Future<void> search(String value) async {
+    try {
+      var request = supabase
+          .from('profiles')
+          .select('id, display_name, username, bio, avatar_url');
 
-    if (query.isEmpty) {
-      return await request.limit(30);
-    }
+      final query = value.trim();
 
-    return await request
-        .or('display_name.ilike.%$query%,username.ilike.%$query%')
-        .limit(30);
-  }
+      final response = query.isEmpty
+          ? await request.limit(30)
+          : await request
+              .or(
+                'display_name.ilike.%$query%,username.ilike.%$query%',
+              )
+              .limit(30);
 
-  void find(String value) {
-    debounce?.cancel();
-
-    debounce = Timer(const Duration(milliseconds: 400), () {
       if (!mounted) return;
 
       setState(() {
-        results = loadProfiles(value.trim());
+        people = List<Map<String, dynamic>>.from(response);
+        loading = false;
+        error = null;
       });
-    });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        loading = false;
+        error = e.toString();
+      });
+    }
+  }
+
+  void onSearch(String value) {
+    debounce?.cancel();
+
+    setState(() => loading = true);
+
+    debounce = Timer(
+      const Duration(milliseconds: 400),
+      () => search(value),
+    );
   }
 
   @override
   void dispose() {
     debounce?.cancel();
-    search.dispose();
+    controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(15),
       children: [
         const Text(
           'Découvrir',
           style: TextStyle(
-            fontSize: 22,
+            fontSize: 23,
             fontWeight: FontWeight.bold,
           ),
         ),
 
-        const SizedBox(height: 15),
+        const SizedBox(height: 18),
 
         TextField(
-          controller: search,
-          onChanged: find,
+          controller: controller,
+          onChanged: onSearch,
           decoration: InputDecoration(
             hintText: 'Rechercher un membre...',
             prefixIcon: const Icon(Icons.search),
             filled: true,
-            fillColor: const Color(0xFFFAFAFA),
+            fillColor: const Color(0xFFF5F5F5),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: helinkBorder),
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide.none,
             ),
           ),
         ),
 
         const SizedBox(height: 15),
 
-        FutureBuilder<List<Map<String, dynamic>>>(
-          future: results,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(25),
-                  child: CircularProgressIndicator(),
-                ),
-              );
-            }
+        if (loading)
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(25),
+              child: CircularProgressIndicator(color: blue),
+            ),
+          ),
 
-            if (snapshot.hasError) {
-              return Text('Erreur : ${snapshot.error}');
-            }
+        if (error != null) Text('Erreur : $error'),
 
-            final people = snapshot.data ?? [];
+        if (!loading && people.isEmpty)
+          const EmptyPanel(
+            icon: Icons.person_search,
+            title: 'Aucun membre trouvé',
+            subtitle: 'Essaie un autre nom.',
+          ),
 
-            if (people.isEmpty) {
-              return const EmptyPanel(
-                icon: Icons.person_search,
-                title: 'Aucun membre trouvé',
-                subtitle: 'Essaie un autre nom.',
-              );
-            }
-
-            return Column(
-              children: people.map((person) {
-                return ListTile(
-                  leading: const CircleAvatar(
-                    backgroundColor: Color(0xFFF2F2F2),
-                    child: Icon(
-                      Icons.person,
-                      color: helinkBlack,
-                    ),
-                  ),
-                  title: Text(
-                    person['display_name']?.toString() ??
-                        'Membre HELINK',
-                  ),
-                  subtitle: Text(
-                    '@${person['username'] ?? 'membre'}',
-                  ),
-                );
-              }).toList(),
-            );
-          },
-        ),
+        ...people.map((person) {
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(vertical: 5),
+            leading: UserAvatar(
+              image: person['avatar_url']?.toString() ?? '',
+              radius: 23,
+            ),
+            title: Text(
+              person['display_name']?.toString() ?? 'Membre HELINK',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text('@${person['username'] ?? 'membre'}'),
+          );
+        }),
       ],
     );
   }
@@ -1102,9 +1296,9 @@ class InboxPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return const EmptyPanel(
       icon: Icons.chat_bubble_outline,
-      title: 'Tes conversations',
+      title: 'Messages',
       subtitle:
-          'La messagerie privée sera disponible après la configuration de ses tables Supabase.',
+          'La messagerie privée sera disponible après la configuration de sa base de données.',
     );
   }
 }
@@ -1113,121 +1307,216 @@ class InboxPage extends StatelessWidget {
 // PROFIL
 // ==========================================
 
-class ProfilePage extends StatelessWidget {
+class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final user = supabase.auth.currentUser;
-
-    final name =
-        user?.userMetadata?['display_name']?.toString() ??
-            'Membre HELINK';
-
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const SizedBox(height: 15),
-
-        Center(
-          child: CircleAvatar(
-            radius: 48,
-            backgroundColor: const Color(0xFFF2F2F2),
-            child: const Icon(
-              Icons.person,
-              size: 55,
-              color: helinkGrey,
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 15),
-
-        Center(
-          child: Text(
-            name,
-            style: const TextStyle(
-              fontSize: 21,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 5),
-
-        Center(
-          child: Text(
-            user?.email ?? '',
-            style: const TextStyle(color: helinkGrey),
-          ),
-        ),
-
-        const SizedBox(height: 25),
-
-        const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            _ProfileStat(value: '—', label: 'Publications'),
-            _ProfileStat(value: '—', label: 'Abonnés'),
-            _ProfileStat(value: '—', label: 'Abonnements'),
-          ],
-        ),
-
-        const SizedBox(height: 25),
-
-        const Divider(),
-
-        ListTile(
-          leading: const Icon(Icons.settings_outlined),
-          title: const Text('Paramètres'),
-          onTap: () {},
-        ),
-
-        const Divider(),
-
-        ListTile(
-          leading: const Icon(
-            Icons.logout,
-            color: helinkRed,
-          ),
-          title: const Text('Se déconnecter'),
-          onTap: () async {
-            await supabase.auth.signOut();
-          },
-        ),
-      ],
-    );
-  }
+  State<ProfilePage> createState() => _ProfilePageState();
 }
 
-class _ProfileStat extends StatelessWidget {
-  final String value;
-  final String label;
+class _ProfilePageState extends State<ProfilePage> {
+  late Future<Map<String, dynamic>> future;
 
-  const _ProfileStat({
-    required this.value,
-    required this.label,
-  });
+  @override
+  void initState() {
+    super.initState();
+    future = loadProfile();
+  }
+
+  Future<Map<String, dynamic>> loadProfile() async {
+    final user = supabase.auth.currentUser!;
+
+    final response = await supabase
+        .from('profiles')
+        .select()
+        .eq('id', user.id)
+        .single();
+
+    return response;
+  }
+
+  Future<void> editProfile(Map<String, dynamic> profile) async {
+    final name = TextEditingController(
+      text: profile['display_name']?.toString() ?? '',
+    );
+    final username = TextEditingController(
+      text: profile['username']?.toString() ?? '',
+    );
+    final bio = TextEditingController(
+      text: profile['bio']?.toString() ?? '',
+    );
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Modifier mon profil'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: name,
+                decoration: const InputDecoration(
+                  labelText: 'Nom complet',
+                ),
+              ),
+              TextField(
+                controller: username,
+                decoration: const InputDecoration(
+                  labelText: 'Nom d’utilisateur',
+                ),
+              ),
+              TextField(
+                controller: bio,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Biographie',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Enregistrer'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == true) {
+      try {
+        await supabase.from('profiles').update({
+          'display_name': name.text.trim(),
+          'username': username.text.trim().isEmpty
+              ? null
+              : username.text.trim(),
+          'bio': bio.text.trim(),
+        }).eq('id', supabase.auth.currentUser!.id);
+
+        if (mounted) {
+          setState(() => future = loadProfile());
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Profil mis à jour.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Erreur : $e')),
+          );
+        }
+      }
+    }
+
+    name.dispose();
+    username.dispose();
+    bio.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 19,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        Text(
-          label,
-          style: const TextStyle(
-            color: helinkGrey,
-            fontSize: 12,
-          ),
-        ),
-      ],
+    return FutureBuilder<Map<String, dynamic>>(
+      future: future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(
+            child: CircularProgressIndicator(color: blue),
+          );
+        }
+
+        if (snapshot.hasError || !snapshot.hasData) {
+          return const Center(
+            child: Text('Impossible de charger ton profil.'),
+          );
+        }
+
+        final profile = snapshot.data!;
+        final name = profile['display_name']?.toString() ?? 'Membre HELINK';
+        final username = profile['username']?.toString() ?? 'membre';
+        final bio = profile['bio']?.toString() ?? '';
+        final avatar = profile['avatar_url']?.toString() ?? '';
+
+        return ListView(
+          padding: const EdgeInsets.all(18),
+          children: [
+            Row(
+              children: [
+                UserAvatar(image: avatar, radius: 43),
+                const SizedBox(width: 30),
+                const Expanded(
+                  child: Text(
+                    'Bienvenue dans ta communauté',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 18),
+
+            Text(
+              name,
+              style: const TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            Text(
+              '@$username',
+              style: const TextStyle(color: grey),
+            ),
+
+            if (bio.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(bio),
+            ],
+
+            const SizedBox(height: 18),
+
+            OutlinedButton(
+              onPressed: () => editProfile(profile),
+              child: const Text('Modifier le profil'),
+            ),
+
+            const Divider(height: 35),
+
+            const Center(
+              child: Text(
+                'MES PUBLICATIONS',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1,
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 25),
+
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: const Text('Paramètres'),
+              onTap: () {},
+            ),
+
+            ListTile(
+              leading: const Icon(Icons.logout, color: red),
+              title: const Text('Se déconnecter'),
+              onTap: () async {
+                await supabase.auth.signOut();
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1247,15 +1536,46 @@ class NotificationsPage extends StatelessWidget {
       ),
       body: const EmptyPanel(
         icon: Icons.notifications_none,
-        title: 'Aucune notification',
-        subtitle: 'Tes notifications apparaîtront ici.',
+        title: 'Notifications',
+        subtitle: 'Les notifications seront disponibles prochainement.',
       ),
     );
   }
 }
 
 // ==========================================
-// COMPOSANT VIDE
+// AVATAR
+// ==========================================
+
+class UserAvatar extends StatelessWidget {
+  final String image;
+  final double radius;
+
+  const UserAvatar({
+    super.key,
+    required this.image,
+    this.radius = 25,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFFF0F0F0),
+      backgroundImage: image.isNotEmpty ? NetworkImage(image) : null,
+      child: image.isEmpty
+          ? Icon(
+              Icons.person,
+              size: radius,
+              color: grey,
+            )
+          : null,
+    );
+  }
+}
+
+// ==========================================
+// ÉCRAN VIDE
 // ==========================================
 
 class EmptyPanel extends StatelessWidget {
@@ -1272,36 +1592,33 @@ class EmptyPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.all(14),
-      padding: const EdgeInsets.all(25),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            icon,
-            size: 45,
-            color: helinkGrey,
-          ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.bold,
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(25),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 48, color: grey),
+            const SizedBox(height: 15),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-          ),
-          const SizedBox(height: 7),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: helinkGrey,
-              height: 1.4,
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: grey,
+                height: 1.5,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
