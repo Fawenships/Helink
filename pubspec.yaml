@@ -1,64 +1,29 @@
-Passer au contenu
-Fiançailles
-Lien
-Navigation du dépôt
-Code
-Problèmes
-Demandes d'extraction
-Agents
-Actions
-Projets
-Wiki
-Sécurité et qualité
-Perspectives
-Paramètres
-Déployer HELINK
-Mise à jour de main.dart #43
-Tous les emplois
-Détails d'exécution
-Annotations
-1 erreur et 1 avertissement
-construire
-échec il y a 40 secondesen 45 s
-Journaux de recherche
-2s
-0s
-30s
-4s
-7s
-Run flutter build web --release --base-href /Helink/ --no-wasm-dry-run
-Compiling lib/main.dart for the Web...                          
-lib/main.dart:10:8:
-Error: Error when reading 'lib/features/community/community_pages.dart': Error reading 'lib/features/community/community_pages.dart'  (Not a directory)
-import 'features/community/community_pages.dart';
-       ^
-lib/main.dart:882:55:
-Error: Not a constant expression.
-              MaterialPageRoute(builder: (_) => const CommunityHubPage()),
-                                                      ^^^^^^^^^^^^^^^^
-lib/main.dart:1521:19:
-Error: The method 'reportCommunityContent' isn't defined for the type '_PostCardState'.
- - '_PostCardState' is from 'package:helink/main.dart' ('lib/main.dart').
-                  reportCommunityContent(context, 'post', postId);
-                  ^^^^^^^^^^^^^^^^^^^^^^
-Error: Compilation failed.
-Target dart2js failed: Error: Failed to compile application for the Web.
-Compiling lib/main.dart for the Web...                              6.6s
-Error: Failed to compile application for the Web.
-Error: Process completed with exit code 1.
-0s
-0s
-0s
-0s
-Pied de page
-© 2026 GitHub, Inc.
-Navigation du pied de page
-Conditions d'utilisation
-Confidentialité
-Sécurité
-Statut
-Communauté
-Documentation
-Contact
-Gérer les cookies
-Ne partagez pas mes informations personnelles
+name: helink
+description: "HELINK - One Community. Generations Connected."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+  material_ui: ^1.1.0
+  supabase_flutter: ^2.12.0
+  image_picker: ^1.2.1
+  url_launcher: ^6.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
