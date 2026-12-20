@@ -1758,7 +1758,6 @@ class _CreatePostPageState extends State<CreatePostPage> {
           TextField(
             controller: controller,
             maxLines: 5,
-            maxLength: 2200,
             decoration: const InputDecoration(
               hintText: 'Écrire une légende...',
               border: InputBorder.none,
