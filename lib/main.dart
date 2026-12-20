@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'core/hel_link_strings.dart';
+import 'features/community/community_pages.dart';
 import 'supabase_config.dart';
 
 // ============================================================
@@ -37,24 +40,35 @@ class HelinkApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'HELINK',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: background,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: blue,
-          primary: blue,
+    return ValueListenableBuilder<Locale>(
+      valueListenable: HelinkLocaleController.current,
+      builder: (context, currentLocale, _) => MaterialApp(
+        locale: currentLocale,
+        supportedLocales: HelinkStrings.supportedLocales,
+        localizationsDelegates: const [
+          HelinkStrings.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        title: 'HELINK',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          scaffoldBackgroundColor: background,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: blue,
+            primary: blue,
+          ),
+          appBarTheme: const AppBarTheme(
+            backgroundColor: background,
+            foregroundColor: black,
+            elevation: 0,
+            centerTitle: false,
+          ),
         ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: background,
-          foregroundColor: black,
-          elevation: 0,
-          centerTitle: false,
-        ),
+        home: const SplashScreen(),
       ),
-      home: const SplashScreen(),
     );
   }
 }
@@ -93,6 +107,29 @@ String errorText(Object error) {
   }
 
   return error.toString();
+}
+
+Future<Set<String>> moderatedContentIds(String type) async {
+  try {
+    final result = await supabase.rpc(
+      'helink_hidden_content_ids',
+      params: {'p_type': type},
+    );
+    return List<dynamic>.from(result).map((id) => id.toString()).toSet();
+  } catch (_) {
+    // Keep existing public screens usable until the additive migration is
+    // applied; server-side RLS remains authoritative for row access.
+    return {};
+  }
+}
+
+Future<Set<String>> myBlockedMemberIds() async {
+  try {
+    final result = await supabase.rpc('helink_my_blocked_member_ids');
+    return List<dynamic>.from(result).map((id) => id.toString()).toSet();
+  } catch (_) {
+    return {};
+  }
 }
 
 void showNotice(BuildContext context, String message) {
@@ -839,6 +876,14 @@ class _MainShellState extends State<MainShell> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Communauté',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CommunityHubPage()),
+            ),
+            icon: const Icon(Icons.groups_outlined),
+          ),
+          IconButton(
             onPressed: () {
               Navigator.push(
                 context,
@@ -1011,6 +1056,8 @@ class _StoriesStripState extends State<StoriesStrip> {
       final file = await picker.pickImage(
         source: ImageSource.gallery,
         imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
       );
 
       if (file == null) return;
@@ -1218,7 +1265,12 @@ class _FeedPageState extends State<FeedPage> {
           .select()
           .order('created_at', ascending: false);
 
-      final list = List<Map<String, dynamic>>.from(result);
+      final hiddenIds = await moderatedContentIds('post');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((post) => !hiddenIds.contains(post['id'].toString()) &&
+              !blockedIds.contains(post['user_id'].toString()))
+          .toList();
 
       // Tous les auteurs en une seule requête (au lieu d'une par publication).
       await ProfileStore.instance.prefetch(list.map((p) => p['user_id']));
@@ -1314,18 +1366,21 @@ class _PostCardState extends State<PostCard> {
     try {
       final userId = supabase.auth.currentUser!.id;
 
-      final result = await supabase
-          .from('likes')
-          .select('user_id')
-          .eq('post_id', postId);
-
-      final rows = List<Map<String, dynamic>>.from(result);
+      final result = await Future.wait<Object?>([
+        supabase.from('likes').count().eq('post_id', postId),
+        supabase
+            .from('likes')
+            .select('user_id')
+            .eq('post_id', postId)
+            .eq('user_id', userId)
+            .maybeSingle(),
+      ]);
 
       if (!mounted) return;
 
       setState(() {
-        likesCount = rows.length;
-        liked = rows.any((row) => row['user_id'] == userId);
+        likesCount = result[0] as int;
+        liked = result[1] != null;
       });
     } catch (_) {}
   }
@@ -1459,19 +1514,26 @@ class _PostCardState extends State<PostCard> {
               '@${username(profile)}',
               style: const TextStyle(color: grey, fontSize: 12),
             ),
-            trailing: isOwner
-                ? PopupMenuButton<String>(
-                    onSelected: (value) {
-                      if (value == 'delete') deletePost();
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: Text('Supprimer'),
-                      ),
-                    ],
+            trailing: PopupMenuButton<String>(
+              onSelected: (value) {
+                if (value == 'delete' && isOwner) deletePost();
+                if (value == 'report' && !isOwner) {
+                  reportCommunityContent(context, 'post', postId);
+                }
+              },
+              itemBuilder: (_) => [
+                if (isOwner)
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Supprimer'),
                   )
-                : null,
+                else
+                  const PopupMenuItem(
+                    value: 'report',
+                    child: Text('Signaler'),
+                  ),
+              ],
+            ),
           ),
         ),
         if (image.isNotEmpty)
@@ -1548,6 +1610,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
         source: ImageSource.gallery,
         imageQuality: 85,
         maxWidth: 1600,
+        maxHeight: 1600,
       );
 
       if (file == null) return;
@@ -1777,7 +1840,13 @@ class _CommentsPageState extends State<CommentsPage> {
           .eq('post_id', widget.postId)
           .order('created_at');
 
-      final list = List<Map<String, dynamic>>.from(result);
+      final hiddenIds = await moderatedContentIds('comment');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((comment) =>
+              !hiddenIds.contains(comment['id'].toString()) &&
+              !blockedIds.contains(comment['user_id'].toString()))
+          .toList();
 
       await ProfileStore.instance.prefetch(list.map((c) => c['user_id']));
 
@@ -1922,43 +1991,103 @@ class ExplorePage extends StatefulWidget {
 }
 
 class _ExplorePageState extends State<ExplorePage> {
+  static const int _pageSize = 30;
+
   final controller = TextEditingController();
+  final promotionController = TextEditingController();
+  final studyDomainController = TextEditingController();
+  final professionController = TextEditingController();
 
   List<Map<String, dynamic>> results = [];
   bool loading = false;
+  bool loadingMore = false;
+  bool hasMore = false;
+  bool searchFailed = false;
+  int _request = 0;
 
   Timer? timer;
 
   void search(String value) {
+    // Invalidate an in-flight request immediately, not after the debounce.
+    _request++;
     timer?.cancel();
 
     timer = Timer(const Duration(milliseconds: 400), () {
-      searchProfiles(value);
+      searchProfiles(request: _request);
     });
   }
 
-  Future<void> searchProfiles(String value) async {
-    if (value.trim().isEmpty) {
-      setState(() => results = []);
+  String _escapeLike(String value) => value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('%', r'\%')
+      .replaceAll('_', r'\_');
+
+  String _quotePostgrest(String value) =>
+      '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+
+  Future<void> searchProfiles({required int request, bool append = false}) async {
+    if (append && (loading || loadingMore || !hasMore)) return;
+    final value = controller.text.trim();
+    final promotion = promotionController.text.trim();
+    final domain = studyDomainController.text.trim();
+    final profession = professionController.text.trim();
+    if (value.isEmpty && promotion.isEmpty && domain.isEmpty && profession.isEmpty) {
+      if (mounted && request == _request) {
+        setState(() {
+          results = [];
+          loading = false;
+          loadingMore = false;
+          hasMore = false;
+          searchFailed = false;
+        });
+      }
       return;
     }
 
-    setState(() => loading = true);
+    setState(() {
+      if (append) {
+        loadingMore = true;
+      } else {
+        loading = true;
+        loadingMore = false;
+        results = [];
+        hasMore = false;
+        searchFailed = false;
+      }
+    });
 
     try {
-      final query = value.trim();
+      dynamic query = supabase.from('profiles').select();
+      if (value.isNotEmpty) {
+        final escaped = _quotePostgrest('%${_escapeLike(value)}%');
+        query = query.or(
+          'display_name.ilike.$escaped,username.ilike.$escaped',
+        );
+      }
+      if (promotion.isNotEmpty) {
+        query = query.ilike('promotion', '%${_escapeLike(promotion)}%');
+      }
+      if (domain.isNotEmpty) {
+        query = query.ilike('study_domain', '%${_escapeLike(domain)}%');
+      }
+      if (profession.isNotEmpty) {
+        query = query.ilike('profession', '%${_escapeLike(profession)}%');
+      }
+      final offset = append ? results.length : 0;
+      final result = await query
+          .order('display_name', ascending: true)
+          .order('id', ascending: true)
+          .range(offset, offset + _pageSize - 1);
 
-      final result = await supabase
-          .from('profiles')
-          .select()
-          .or(
-            'display_name.ilike.%$query%,username.ilike.%$query%',
-          )
-          .limit(30);
+      if (!mounted || request != _request) return;
 
-      if (!mounted) return;
-
-      final list = List<Map<String, dynamic>>.from(result);
+      final hiddenIds = await moderatedContentIds('profile');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((profile) =>
+              !hiddenIds.contains(profile['id'].toString()) &&
+              !blockedIds.contains(profile['id'].toString()))
+          .toList();
 
       // Les profils trouvés alimentent le cache central.
       for (final row in list) {
@@ -1966,13 +2095,28 @@ class _ExplorePageState extends State<ExplorePage> {
       }
 
       setState(() {
-        results = list;
+        if (append) {
+          final byId = {for (final row in results) row['id'].toString(): row};
+          for (final row in list) {
+            byId[row['id'].toString()] = row;
+          }
+          results = byId.values.toList();
+        } else {
+          results = list;
+        }
+        hasMore = list.length == _pageSize;
         loading = false;
+        loadingMore = false;
+        searchFailed = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
 
-      setState(() => loading = false);
+      setState(() {
+        loading = false;
+        loadingMore = false;
+        searchFailed = true;
+      });
       showNotice(context, errorText(e));
     }
   }
@@ -1981,6 +2125,9 @@ class _ExplorePageState extends State<ExplorePage> {
   void dispose() {
     timer?.cancel();
     controller.dispose();
+    promotionController.dispose();
+    studyDomainController.dispose();
+    professionController.dispose();
     super.dispose();
   }
 
@@ -1990,20 +2137,47 @@ class _ExplorePageState extends State<ExplorePage> {
       children: [
         Padding(
           padding: const EdgeInsets.all(12),
-          child: TextField(
-            controller: controller,
-            onChanged: search,
-            decoration: InputDecoration(
-              hintText: 'Rechercher un membre...',
-              prefixIcon: const Icon(Icons.search),
-              filled: true,
-              fillColor: const Color(0xFFF3F3F3),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
+          child: Column(children: [
+            TextField(
+              controller: controller,
+              onChanged: search,
+              decoration: InputDecoration(
+                hintText: 'Nom ou nom d’utilisateur...',
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: const Color(0xFFF3F3F3),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: 8),
+            LayoutBuilder(builder: (context, constraints) {
+              final width = constraints.maxWidth > 700
+                  ? (constraints.maxWidth - 16) / 3
+                  : constraints.maxWidth;
+              Widget filter(TextEditingController c, String label) => SizedBox(
+                    width: width,
+                    child: TextField(
+                      controller: c,
+                      onChanged: search,
+                      decoration: InputDecoration(
+                        labelText: label,
+                        isDense: true,
+                        border: const OutlineInputBorder(
+                          borderSide: BorderSide(color: border),
+                        ),
+                      ),
+                    ),
+                  );
+              return Wrap(spacing: 8, runSpacing: 8, children: [
+                filter(promotionController, 'Promotion'),
+                filter(studyDomainController, 'Domaine d’études'),
+                filter(professionController, 'Profession'),
+              ]);
+            }),
+          ]),
         ),
         if (loading) const LinearProgressIndicator(),
         Expanded(
@@ -2035,7 +2209,45 @@ class _ExplorePageState extends State<ExplorePage> {
                   );
                 },
               );
-            }).toList(),
+            }).toList()
+              ..addAll([
+                if (results.isEmpty && !loading && !searchFailed &&
+                    (controller.text.trim().isNotEmpty ||
+                        promotionController.text.trim().isNotEmpty ||
+                        studyDomainController.text.trim().isNotEmpty ||
+                        professionController.text.trim().isNotEmpty))
+                  const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: EmptyPanel(
+                      icon: Icons.search_off,
+                      title: 'Aucun membre trouvé',
+                      message: 'Essaie d’autres termes ou filtres.',
+                    ),
+                  ),
+                if (hasMore)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Center(
+                      child: TextButton(
+                        onPressed: loadingMore
+                            ? null
+                            : () => searchProfiles(
+                                  request: _request,
+                                  append: true,
+                                ),
+                        child: loadingMore
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Charger plus de membres'),
+                      ),
+                    ),
+                  ),
+              ]),
           ),
         ),
       ],
@@ -2062,12 +2274,7 @@ class MemberProfilePage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Profil')),
       body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: supabase
-            .from('posts')
-            .select()
-            .eq('user_id', id)
-            .order('created_at', ascending: false)
-            .then((value) => List<Map<String, dynamic>>.from(value)),
+        future: _loadVisibleMemberPosts(id),
         builder: (context, snapshot) {
           final posts = snapshot.data ?? [];
 
@@ -2111,6 +2318,23 @@ class MemberProfilePage extends StatelessWidget {
                   child: Text(
                     profile['bio'].toString(),
                     textAlign: TextAlign.center,
+                  ),
+                ),
+              if ((profile['promotion']?.toString().trim().isNotEmpty ?? false) ||
+                  (profile['study_domain']?.toString().trim().isNotEmpty ?? false) ||
+                  (profile['profession']?.toString().trim().isNotEmpty ?? false))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (profile['promotion']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Promotion', profile['promotion']),
+                      if (profile['study_domain']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Domaine d’études', profile['study_domain']),
+                      if (profile['profession']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Profession', profile['profession']),
+                    ],
                   ),
                 ),
               const Divider(),
@@ -2158,6 +2382,37 @@ class MemberProfilePage extends StatelessWidget {
       ),
     );
   }
+
+  Widget _profileDetail(String label, dynamic value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: RichText(
+          text: TextSpan(
+            style: const TextStyle(color: black, fontSize: 14),
+            children: [
+              TextSpan(
+                text: '$label : ',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              TextSpan(
+                text: value.toString(),
+                style: const TextStyle(color: grey),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+Future<List<Map<String, dynamic>>> _loadVisibleMemberPosts(String userId) async {
+  final result = await supabase
+      .from('posts')
+      .select()
+      .eq('user_id', userId)
+      .order('created_at', ascending: false);
+  final hiddenIds = await moderatedContentIds('post');
+  return List<Map<String, dynamic>>.from(result)
+      .where((post) => !hiddenIds.contains(post['id'].toString()))
+      .toList();
 }
 
 // ============================================================
@@ -2230,11 +2485,14 @@ class _ProfilePageState extends State<ProfilePage> {
           .select()
           .eq('user_id', id)
           .order('created_at', ascending: false);
+      final hiddenIds = await moderatedContentIds('post');
 
       if (!mounted || request != _postsRequest) return;
 
       setState(() {
-        posts = List<Map<String, dynamic>>.from(result);
+        posts = List<Map<String, dynamic>>.from(result)
+            .where((post) => !hiddenIds.contains(post['id'].toString()))
+            .toList();
       });
     } catch (e) {
       if (mounted) showNotice(context, errorText(e));
@@ -2277,6 +2535,15 @@ class _ProfilePageState extends State<ProfilePage> {
     final bio = TextEditingController(
       text: profile?['bio']?.toString() ?? '',
     );
+    final promotion = TextEditingController(
+      text: profile?['promotion']?.toString() ?? '',
+    );
+    final studyDomain = TextEditingController(
+      text: profile?['study_domain']?.toString() ?? '',
+    );
+    final profession = TextEditingController(
+      text: profile?['profession']?.toString() ?? '',
+    );
 
     final save = await showDialog<bool>(
       context: context,
@@ -2297,6 +2564,18 @@ class _ProfilePageState extends State<ProfilePage> {
                 controller: bio,
                 maxLines: 3,
                 decoration: const InputDecoration(labelText: 'Biographie'),
+              ),
+              TextField(
+                controller: promotion,
+                decoration: const InputDecoration(labelText: 'Promotion'),
+              ),
+              TextField(
+                controller: studyDomain,
+                decoration: const InputDecoration(labelText: 'Domaine d’études'),
+              ),
+              TextField(
+                controller: profession,
+                decoration: const InputDecoration(labelText: 'Profession'),
               ),
             ],
           ),
@@ -2322,6 +2601,9 @@ class _ProfilePageState extends State<ProfilePage> {
               'display_name': name.text.trim(),
               'username': userName.text.trim(),
               'bio': bio.text.trim(),
+              'promotion': promotion.text.trim(),
+              'study_domain': studyDomain.text.trim(),
+              'profession': profession.text.trim(),
             })
             .eq('id', supabase.auth.currentUser!.id)
             .select();
@@ -2332,8 +2614,8 @@ class _ProfilePageState extends State<ProfilePage> {
           );
         }
 
-        // Cache central : Accueil, Recherche, Messages, Commentaires...
-        // affichent aussitôt le nouveau nom, nom d'utilisateur et biographie.
+        // Cache central : toutes les vues de profil reçoivent les nouvelles
+        // informations, y compris les champs d’études et profession.
         ProfileStore.instance.put(updated.first);
 
         if (mounted) showNotice(context, 'Profil modifié.');
@@ -2345,6 +2627,9 @@ class _ProfilePageState extends State<ProfilePage> {
     name.dispose();
     userName.dispose();
     bio.dispose();
+    promotion.dispose();
+    studyDomain.dispose();
+    profession.dispose();
   }
 
   Future<void> changeAvatar() async {
@@ -2617,14 +2902,72 @@ class InboxPage extends StatefulWidget {
 class _InboxPageState extends State<InboxPage> {
   List<Map<String, dynamic>> conversations = [];
   bool loading = true;
+  RealtimeChannel? _channel;
+  Timer? _refreshDebounce;
+  bool _refreshing = false;
+  bool _refreshRequested = false;
+  final Map<String, DateTime> _messageActivity = {};
+  final Map<String, String> _messagePreview = {};
 
   @override
   void initState() {
     super.initState();
     loadConversations();
+    final channel = supabase.channel(
+      'helink-inbox-${supabase.auth.currentUser!.id}',
+    );
+    _channel = channel;
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'conversations',
+          callback: _onInboxChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: _onInboxChange,
+        )
+        .subscribe((status, error) {
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        _scheduleConversationRefresh();
+      }
+    });
+  }
+
+  void _onInboxChange(PostgresChangePayload payload) {
+    if (payload.table == 'messages' &&
+        payload.eventType == PostgresChangeEvent.insert) {
+      final row = payload.newRecord;
+      final conversationId = row['conversation_id']?.toString();
+      final createdAt = DateTime.tryParse(row['created_at']?.toString() ?? '');
+      if (conversationId != null && createdAt != null) {
+        final previous = _messageActivity[conversationId];
+        if (previous == null || createdAt.isAfter(previous)) {
+          _messageActivity[conversationId] = createdAt;
+          _messagePreview[conversationId] = row['content']?.toString() ?? '';
+        }
+      }
+    }
+    _scheduleConversationRefresh();
+  }
+
+  void _scheduleConversationRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(
+      const Duration(milliseconds: 250),
+      loadConversations,
+    );
   }
 
   Future<void> loadConversations() async {
+    if (_refreshing) {
+      _refreshRequested = true;
+      return;
+    }
+    _refreshing = true;
     try {
       final userId = supabase.auth.currentUser!.id;
 
@@ -2635,6 +2978,28 @@ class _InboxPageState extends State<InboxPage> {
           .order('updated_at', ascending: false);
 
       final list = List<Map<String, dynamic>>.from(result);
+      final blockedIds = await myBlockedMemberIds();
+      list.removeWhere((conversation) {
+        final otherId = conversation['user1_id'] == userId
+            ? conversation['user2_id']
+            : conversation['user1_id'];
+        return blockedIds.contains(otherId.toString());
+      });
+
+      list.sort((a, b) {
+        DateTime activity(Map<String, dynamic> row) {
+          final serverTime = DateTime.tryParse(
+                row['updated_at']?.toString() ?? '',
+              ) ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final eventTime = _messageActivity[row['id'].toString()];
+          return eventTime != null && eventTime.isAfter(serverTime)
+              ? eventTime
+              : serverTime;
+        }
+
+        return activity(b).compareTo(activity(a));
+      });
 
       for (final conversation in list) {
         final otherId = conversation['user1_id'] == userId
@@ -2658,6 +3023,12 @@ class _InboxPageState extends State<InboxPage> {
 
       setState(() => loading = false);
       showNotice(context, errorText(e));
+    } finally {
+      _refreshing = false;
+      if (_refreshRequested && mounted) {
+        _refreshRequested = false;
+        scheduleMicrotask(loadConversations);
+      }
     }
   }
 
@@ -2728,6 +3099,14 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   @override
+  void dispose() {
+    _refreshDebounce?.cancel();
+    final channel = _channel;
+    if (channel != null) unawaited(supabase.removeChannel(channel));
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
@@ -2760,7 +3139,12 @@ class _InboxPageState extends State<InboxPage> {
                               fallback: displayName(profile),
                             ),
                             title: Text(displayName(profile)),
-                            subtitle: Text('@${username(profile)}'),
+                            subtitle: Text(
+                              _messagePreview[conversation['id'].toString()] ??
+                                  '@${username(profile)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                             trailing: const Icon(Icons.chevron_right),
                             onTap: () {
                               Navigator.push(
@@ -2885,11 +3269,14 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final controller = TextEditingController();
 
+  final Map<String, Map<String, dynamic>> _messagesById = {};
   List<Map<String, dynamic>> messages = [];
   bool loading = true;
   bool sending = false;
-
-  Timer? timer;
+  bool _loadingMessages = false;
+  bool _reloadAfterFetch = false;
+  RealtimeChannel? _channel;
+  Timer? _reconcileDebounce;
 
   String get conversationId =>
       widget.conversation['id'].toString();
@@ -2899,14 +3286,63 @@ class _ChatPageState extends State<ChatPage> {
     super.initState();
 
     loadMessages();
-
-    timer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => loadMessages(silent: true),
+    final channel = supabase.channel(
+      'helink-chat-$conversationId-${DateTime.now().microsecondsSinceEpoch}',
     );
+    _channel = channel;
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'conversation_id',
+            value: conversationId,
+          ),
+          callback: (payload) {
+            _mergeMessage(payload.newRecord);
+            _reconcileDebounce?.cancel();
+            _reconcileDebounce = Timer(
+              const Duration(milliseconds: 300),
+              () => loadMessages(silent: true),
+            );
+          },
+        )
+        .subscribe((status, error) {
+      // A fresh snapshot closes the gap after Realtime reconnects.
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        loadMessages(silent: true);
+      }
+    });
+  }
+
+  void _mergeMessage(Map<String, dynamic> row) {
+    final id = row['id']?.toString();
+    if (id == null || id.isEmpty) return;
+    _messagesById[id] = {...?_messagesById[id], ...row};
+    _publishMessages();
+  }
+
+  void _publishMessages() {
+    final updated = _messagesById.values.toList()
+      ..sort((a, b) => (DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0))
+          .compareTo(DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0)));
+    if (!mounted) return;
+    setState(() {
+      messages = updated;
+      loading = false;
+    });
   }
 
   Future<void> loadMessages({bool silent = false}) async {
+    if (_loadingMessages) {
+      _reloadAfterFetch = true;
+      return;
+    }
+    _loadingMessages = true;
     try {
       final result = await supabase
           .from('messages')
@@ -2916,16 +3352,23 @@ class _ChatPageState extends State<ChatPage> {
 
       if (!mounted) return;
 
-      setState(() {
-        messages = List<Map<String, dynamic>>.from(result);
-        loading = false;
-      });
+      for (final row in List<Map<String, dynamic>>.from(result)) {
+        final id = row['id']?.toString();
+        if (id != null) _messagesById[id] = {...?_messagesById[id], ...row};
+      }
+      _publishMessages();
     } catch (e) {
       if (!mounted) return;
 
       if (!silent) {
         setState(() => loading = false);
         showNotice(context, errorText(e));
+      }
+    } finally {
+      _loadingMessages = false;
+      if (_reloadAfterFetch && mounted) {
+        _reloadAfterFetch = false;
+        scheduleMicrotask(() => loadMessages(silent: true));
       }
     }
   }
@@ -2947,8 +3390,7 @@ class _ChatPageState extends State<ChatPage> {
       });
 
       controller.clear();
-
-      await loadMessages();
+      await loadMessages(silent: true);
     } catch (e) {
       if (mounted) showNotice(context, errorText(e));
     } finally {
@@ -2958,7 +3400,9 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
-    timer?.cancel();
+    _reconcileDebounce?.cancel();
+    final channel = _channel;
+    if (channel != null) unawaited(supabase.removeChannel(channel));
     controller.dispose();
     super.dispose();
   }
