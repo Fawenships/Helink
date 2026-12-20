@@ -2182,7 +2182,7 @@ class _ExplorePageState extends State<ExplorePage> {
         if (loading) const LinearProgressIndicator(),
         Expanded(
           child: ListView(
-            children: results.map((found) {
+            children: results.map<Widget>((found) {
               return ProfileBuilder(
                 userId: found['id'].toString(),
                 initial: found,
