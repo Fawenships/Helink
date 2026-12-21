@@ -2262,7 +2262,7 @@ class _ExplorePageState extends State<ExplorePage> {
                         promotionController.text.trim().isNotEmpty ||
                         studyDomainController.text.trim().isNotEmpty ||
                         professionController.text.trim().isNotEmpty))
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.all(32),
                     child: EmptyPanel(
                       icon: Icons.search_off,
