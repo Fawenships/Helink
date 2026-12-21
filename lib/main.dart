@@ -694,10 +694,7 @@ class _AuthPageState extends State<AuthPage> {
 
         if (!mounted) return;
 
-        showNotice(
-          context,
-          'Inscription envoyée. Vérifie ton adresse e-mail si une confirmation est demandée.',
-        );
+        showNotice(context, context.helinkText('signup_success'));
       } else {
         await supabase.auth.signInWithPassword(
           email: email.text.trim(),
@@ -757,8 +754,8 @@ class _AuthPageState extends State<AuthPage> {
                 if (signup)
                   TextField(
                     controller: name,
-                    decoration: const InputDecoration(
-                      labelText: 'Nom complet',
+                    decoration: InputDecoration(
+                      labelText: context.helinkText('full_name'),
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -766,8 +763,8 @@ class _AuthPageState extends State<AuthPage> {
                 TextField(
                   controller: email,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Adresse e-mail',
+                  decoration: InputDecoration(
+                    labelText: context.helinkText('email'),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -776,7 +773,7 @@ class _AuthPageState extends State<AuthPage> {
                   controller: password,
                   obscureText: obscure,
                   decoration: InputDecoration(
-                    labelText: 'Mot de passe',
+                    labelText: context.helinkText('password'),
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
                       onPressed: () {
@@ -800,7 +797,7 @@ class _AuthPageState extends State<AuthPage> {
                         ? const CircularProgressIndicator(
                             color: Colors.white,
                           )
-                        : Text(signup ? 'Créer un compte' : 'Connexion'),
+                        : Text(context.helinkText(signup ? 'sign_up' : 'sign_in')),
                   ),
                 ),
                 TextButton(
@@ -808,9 +805,7 @@ class _AuthPageState extends State<AuthPage> {
                     setState(() => signup = !signup);
                   },
                   child: Text(
-                    signup
-                        ? 'Déjà membre ? Se connecter'
-                        : 'Créer un compte',
+                    context.helinkText(signup ? 'already_member' : 'sign_up'),
                   ),
                 ),
               ],
@@ -876,7 +871,7 @@ class _MainShellState extends State<MainShell> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Communauté',
+            tooltip: context.helinkText('community_short'),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const CommunityHubPage()),
@@ -905,27 +900,27 @@ class _MainShellState extends State<MainShell> {
         onDestinationSelected: (value) {
           setState(() => index = value);
         },
-        destinations: const [
+        destinations: [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
-            label: 'Accueil',
+            label: context.helinkText('home'),
           ),
           NavigationDestination(
             icon: Icon(Icons.search),
-            label: 'Recherche',
+            label: context.helinkText('search'),
           ),
           NavigationDestination(
             icon: Icon(Icons.add_box_outlined),
-            label: 'Publier',
+            label: context.helinkText('post'),
           ),
           NavigationDestination(
             icon: Icon(Icons.send_outlined),
-            label: 'Messages',
+            label: context.helinkText('messages'),
           ),
           NavigationDestination(
             icon: Icon(Icons.person_outline),
-            label: 'Profil',
+            label: context.helinkText('profile'),
           ),
         ],
       ),
@@ -1132,7 +1127,7 @@ class _StoriesStripState extends State<StoriesStrip> {
                     child: Icon(Icons.add, size: 30, color: black),
                   ),
                   SizedBox(height: 6),
-                  Text('Votre story', style: TextStyle(fontSize: 11)),
+                  Text(context.helinkText('story_yours'), style: TextStyle(fontSize: 11)),
                 ],
               ),
             ),
@@ -1209,9 +1204,9 @@ class StoryViewer extends StatelessWidget {
             story['image_url'].toString(),
             fit: BoxFit.contain,
             errorBuilder: (_, __, ___) {
-              return const Text(
-                'Image indisponible',
-                style: TextStyle(color: Colors.white),
+              return Text(
+                context.helinkText('image_unavailable'),
+                style: const TextStyle(color: Colors.white),
               );
             },
           ),
@@ -1308,12 +1303,12 @@ class _FeedPageState extends State<FeedPage> {
           const StoriesStrip(),
           const Divider(height: 1),
           if (posts.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(40),
+            Padding(
+              padding: const EdgeInsets.all(40),
               child: EmptyPanel(
                 icon: Icons.photo_library_outlined,
-                title: 'Aucune publication',
-                message: 'Les nouvelles publications apparaîtront ici.',
+                title: context.helinkText('no_posts'),
+                message: context.helinkText('empty_feed'),
               ),
             ),
           ...posts.map(
@@ -1431,18 +1426,18 @@ class _PostCardState extends State<PostCard> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Supprimer la publication ?'),
-        content: const Text('Cette action est irréversible.'),
+        title: Text(context.helinkText('delete_post_title')),
+        content: Text(context.helinkText('irreversible')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Annuler'),
+            child: Text(context.helinkText('cancel')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text(
-              'Supprimer',
-              style: TextStyle(color: red),
+            child: Text(
+              context.helinkText('delete'),
+              style: const TextStyle(color: red),
             ),
           ),
         ],
@@ -1454,7 +1449,8 @@ class _PostCardState extends State<PostCard> {
     try {
       final imageUrl = widget.post['image_url']?.toString();
 
-      await supabase.from('posts').delete().eq('id', postId);
+      await supabase.from('posts').delete().eq('id', postId).eq('user_id', userId);
+      PostsSync.instance.bump();
 
       // Suppression du fichier uniquement s'il appartient
       // au propriétaire de la publication.
@@ -1466,15 +1462,52 @@ class _PostCardState extends State<PostCard> {
           final expectedPrefix = '$userId/';
 
           if (path.startsWith(expectedPrefix)) {
-            await supabase.storage.from('posts').remove([path]);
+            try {
+              await supabase.storage.from('posts').remove([path]);
+            } catch (_) {
+              // The database row is already deleted. Storage cleanup is best effort.
+            }
           }
         }
       }
 
       if (mounted) {
-        showNotice(context, 'Publication supprimée.');
+        showNotice(context, context.helinkText('post_deleted'));
         widget.onChanged();
       }
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> editPost() async {
+    if (widget.post['user_id'] != supabase.auth.currentUser?.id) return;
+    final editor = TextEditingController(text: widget.post['content']?.toString() ?? '');
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(dialogContext.helinkText('edit_post')),
+        content: TextField(
+          controller: editor,
+          autofocus: true,
+          minLines: 3,
+          maxLines: 8,
+          maxLength: 10000,
+          decoration: InputDecoration(hintText: dialogContext.helinkText('write_caption')),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(dialogContext.helinkText('cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, editor.text.trim()), child: Text(dialogContext.helinkText('save'))),
+        ],
+      ),
+    );
+    editor.dispose();
+    if (updated == null || updated.isEmpty || !mounted) return;
+    try {
+      await supabase.from('posts').update({'content': updated})
+          .eq('id', postId).eq('user_id', supabase.auth.currentUser!.id);
+      PostsSync.instance.bump();
+      if (mounted) showNotice(context, context.helinkText('post_updated'));
     } catch (e) {
       if (mounted) showNotice(context, errorText(e));
     }
@@ -1516,6 +1549,7 @@ class _PostCardState extends State<PostCard> {
             ),
             trailing: PopupMenuButton<String>(
               onSelected: (value) {
+                if (value == 'edit' && isOwner) editPost();
                 if (value == 'delete' && isOwner) deletePost();
                 if (value == 'report' && !isOwner) {
                   reportCommunityContent(context, 'post', postId);
@@ -1523,14 +1557,19 @@ class _PostCardState extends State<PostCard> {
               },
               itemBuilder: (_) => [
                 if (isOwner)
-                  const PopupMenuItem(
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: Text(context.helinkText('edit_post')),
+                  ),
+                if (isOwner)
+                  PopupMenuItem(
                     value: 'delete',
-                    child: Text('Supprimer'),
+                    child: Text(context.helinkText('delete')),
                   )
                 else
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'report',
-                    child: Text('Signaler'),
+                    child: Text(context.helinkText('report')),
                   ),
               ],
             ),
@@ -1542,9 +1581,9 @@ class _PostCardState extends State<PostCard> {
             width: double.infinity,
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) {
-              return const SizedBox(
+              return SizedBox(
                 height: 180,
-                child: Center(child: Text('Image indisponible')),
+                child: Center(child: Text(context.helinkText('image_unavailable'))),
               );
             },
           ),
@@ -1570,7 +1609,7 @@ class _PostCardState extends State<PostCard> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
-            '$likesCount J’aime',
+            '$likesCount ${context.helinkText('likes')}',
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
         ),
@@ -1618,7 +1657,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
       final bytes = await file.readAsBytes();
 
       if (bytes.length > 10 * 1024 * 1024) {
-        throw Exception('Image limitée à 10 Mo.');
+        throw Exception(context.helinkText('image_too_large'));
       }
 
       if (!mounted) return;
@@ -1642,7 +1681,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
     final content = controller.text.trim();
 
     if (content.isEmpty && imageBytes == null) {
-      showNotice(context, 'Ajoute un texte ou une photo.');
+      showNotice(context, context.helinkText('add_text_or_photo'));
       return;
     }
 
@@ -1662,7 +1701,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
         const allowed = ['jpg', 'jpeg', 'png', 'webp'];
 
         if (!allowed.contains(extension)) {
-          throw Exception('Format d’image non accepté.');
+          throw Exception(context.helinkText('unsupported_image'));
         }
 
         final fileName =
@@ -1707,7 +1746,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
         imageName = null;
       });
 
-      showNotice(context, 'Publication partagée.');
+      showNotice(context, context.helinkText('post_shared'));
 
     } catch (e) {
       if (uploadedPath != null) {
@@ -1732,7 +1771,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Nouvelle publication'),
+        title: Text(context.helinkText('new_post')),
         actions: [
           TextButton(
             onPressed: loading ? null : publish,
@@ -1742,9 +1781,9 @@ class _CreatePostPageState extends State<CreatePostPage> {
                     width: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Text(
-                    'Partager',
-                    style: TextStyle(
+                : Text(
+                    context.helinkText('share'),
+                    style: const TextStyle(
                       color: blue,
                       fontWeight: FontWeight.bold,
                     ),
@@ -1758,8 +1797,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
           TextField(
             controller: controller,
             maxLines: 5,
-            decoration: const InputDecoration(
-              hintText: 'Écrire une légende...',
+            decoration: InputDecoration(
+              hintText: context.helinkText('write_caption'),
               border: InputBorder.none,
             ),
           ),
@@ -1798,7 +1837,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
           OutlinedButton.icon(
             onPressed: loading ? null : selectImage,
             icon: const Icon(Icons.photo_library_outlined),
-            label: const Text('Choisir une photo'),
+            label: Text(context.helinkText('choose_photo')),
           ),
         ],
       ),
@@ -1910,7 +1949,7 @@ class _CommentsPageState extends State<CommentsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Commentaires')),
+      appBar: AppBar(title: Text(context.helinkText('comments'))),
       body: Column(
         children: [
           Expanded(
@@ -1958,8 +1997,8 @@ class _CommentsPageState extends State<CommentsPage> {
                   Expanded(
                     child: TextField(
                       controller: controller,
-                      decoration: const InputDecoration(
-                        hintText: 'Ajouter un commentaire...',
+                      decoration: InputDecoration(
+                        hintText: context.helinkText('write_comment'),
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -2003,6 +2042,7 @@ class _ExplorePageState extends State<ExplorePage> {
   bool hasMore = false;
   bool searchFailed = false;
   int _request = 0;
+  int _rawFetchedCount = 0;
 
   Timer? timer;
 
@@ -2038,6 +2078,7 @@ class _ExplorePageState extends State<ExplorePage> {
           loadingMore = false;
           hasMore = false;
           searchFailed = false;
+          _rawFetchedCount = 0;
         });
       }
       return;
@@ -2052,6 +2093,7 @@ class _ExplorePageState extends State<ExplorePage> {
         results = [];
         hasMore = false;
         searchFailed = false;
+        _rawFetchedCount = 0;
       }
     });
 
@@ -2072,7 +2114,9 @@ class _ExplorePageState extends State<ExplorePage> {
       if (profession.isNotEmpty) {
         query = query.ilike('profession', '%${_escapeLike(profession)}%');
       }
-      final offset = append ? results.length : 0;
+      // The server page cursor counts raw rows. Some rows may then be hidden
+      // or blocked locally, so `results.length` is not a safe offset.
+      final offset = append ? _rawFetchedCount : 0;
       final result = await query
           .order('display_name', ascending: true)
           .order('id', ascending: true)
@@ -2082,7 +2126,9 @@ class _ExplorePageState extends State<ExplorePage> {
 
       final hiddenIds = await moderatedContentIds('profile');
       final blockedIds = await myBlockedMemberIds();
-      final list = List<Map<String, dynamic>>.from(result)
+      if (!mounted || request != _request) return;
+      final rawRows = List<Map<String, dynamic>>.from(result);
+      final list = rawRows
           .where((profile) =>
               !hiddenIds.contains(profile['id'].toString()) &&
               !blockedIds.contains(profile['id'].toString()))
@@ -2103,7 +2149,8 @@ class _ExplorePageState extends State<ExplorePage> {
         } else {
           results = list;
         }
-        hasMore = list.length == _pageSize;
+        _rawFetchedCount = offset + rawRows.length;
+        hasMore = rawRows.length == _pageSize;
         loading = false;
         loadingMore = false;
         searchFailed = false;
@@ -2141,7 +2188,7 @@ class _ExplorePageState extends State<ExplorePage> {
               controller: controller,
               onChanged: search,
               decoration: InputDecoration(
-                hintText: 'Nom ou nom d’utilisateur...',
+                hintText: context.helinkText('member_search_hint'),
                 prefixIcon: const Icon(Icons.search),
                 filled: true,
                 fillColor: const Color(0xFFF3F3F3),
@@ -2219,8 +2266,8 @@ class _ExplorePageState extends State<ExplorePage> {
                     padding: EdgeInsets.all(32),
                     child: EmptyPanel(
                       icon: Icons.search_off,
-                      title: 'Aucun membre trouvé',
-                      message: 'Essaie d’autres termes ou filtres.',
+                      title: context.helinkText('no_members_found'),
+                      message: context.helinkText('try_other_filters'),
                     ),
                   ),
                 if (hasMore)
@@ -2242,7 +2289,7 @@ class _ExplorePageState extends State<ExplorePage> {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Text('Charger plus de membres'),
+                            : Text(context.helinkText('load_more_members')),
                       ),
                     ),
                   ),
@@ -2271,7 +2318,7 @@ class MemberProfilePage extends StatelessWidget {
     final id = profile['id'].toString();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Profil')),
+      appBar: AppBar(title: Text(context.helinkText('profile'))),
       body: FutureBuilder<List<Map<String, dynamic>>>(
         future: _loadVisibleMemberPosts(id),
         builder: (context, snapshot) {
@@ -2547,34 +2594,34 @@ class _ProfilePageState extends State<ProfilePage> {
     final save = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Modifier le profil'),
+        title: Text(context.helinkText('edit_profile')),
         content: SingleChildScrollView(
           child: Column(
             children: [
               TextField(
                 controller: name,
-                decoration: const InputDecoration(labelText: 'Nom'),
+                decoration: InputDecoration(labelText: context.helinkText('name')),
               ),
               TextField(
                 controller: userName,
-                decoration: const InputDecoration(labelText: 'Nom utilisateur'),
+                decoration: InputDecoration(labelText: context.helinkText('username')),
               ),
               TextField(
                 controller: bio,
                 maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Biographie'),
+                decoration: InputDecoration(labelText: context.helinkText('bio')),
               ),
               TextField(
                 controller: promotion,
-                decoration: const InputDecoration(labelText: 'Promotion'),
+                decoration: InputDecoration(labelText: context.helinkText('promotion')),
               ),
               TextField(
                 controller: studyDomain,
-                decoration: const InputDecoration(labelText: 'Domaine d’études'),
+                decoration: InputDecoration(labelText: context.helinkText('study_domain')),
               ),
               TextField(
                 controller: profession,
-                decoration: const InputDecoration(labelText: 'Profession'),
+                decoration: InputDecoration(labelText: context.helinkText('profession')),
               ),
             ],
           ),
@@ -2582,11 +2629,11 @@ class _ProfilePageState extends State<ProfilePage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Annuler'),
+            child: Text(context.helinkText('cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Enregistrer'),
+            child: Text(context.helinkText('save')),
           ),
         ],
       ),
@@ -2807,7 +2854,7 @@ class _ProfilePageState extends State<ProfilePage> {
           padding: const EdgeInsets.symmetric(horizontal: 25),
           child: OutlinedButton(
             onPressed: editProfile,
-            child: const Text('Modifier le profil'),
+            child: Text(context.helinkText('edit_profile')),
           ),
         ),
         const Divider(height: 30),
@@ -2847,7 +2894,7 @@ class _ProfilePageState extends State<ProfilePage> {
           child: OutlinedButton.icon(
             onPressed: logout,
             icon: const Icon(Icons.logout),
-            label: const Text('Se déconnecter'),
+            label: Text(context.helinkText('logout')),
           ),
         ),
         // ---------- AJOUT : signature ----------
@@ -3109,7 +3156,7 @@ class _InboxPageState extends State<InboxPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Messages'),
+        title: Text(context.helinkText('messages')),
         actions: [
           IconButton(
             onPressed: findMember,
@@ -3120,10 +3167,10 @@ class _InboxPageState extends State<InboxPage> {
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : conversations.isEmpty
-              ? const EmptyPanel(
+              ? EmptyPanel(
                   icon: Icons.send_outlined,
-                  title: 'Aucun message',
-                  message: 'Commence une conversation avec un membre.',
+                  title: context.helinkText('no_messages'),
+                  message: context.helinkText('start_conversation'),
                 )
               : RefreshIndicator(
                   onRefresh: loadConversations,
@@ -3482,7 +3529,7 @@ class _ChatPageState extends State<ChatPage> {
                       minLines: 1,
                       maxLines: 4,
                       decoration: InputDecoration(
-                        hintText: 'Écrire un message...',
+                        hintText: context.helinkText('write_message'),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(25),
                         ),
@@ -3577,25 +3624,25 @@ class _NotificationsPageState extends State<NotificationsPage> {
   String notificationText(Map<String, dynamic> notification) {
     switch (notification['type']) {
       case 'like':
-        return 'a aimé votre publication.';
+        return context.helinkText('notification_like');
       case 'comment':
-        return 'a commenté votre publication.';
+        return context.helinkText('notification_comment');
       default:
-        return 'vous a envoyé une notification.';
+        return context.helinkText('notification_generic');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Notifications')),
+      appBar: AppBar(title: Text(context.helinkText('notifications'))),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : notifications.isEmpty
-              ? const EmptyPanel(
+              ? EmptyPanel(
                   icon: Icons.notifications_none,
-                  title: 'Aucune notification',
-                  message: 'Tes notifications apparaîtront ici.',
+                  title: context.helinkText('no_notifications'),
+                  message: context.helinkText('empty_notifications'),
                 )
               : RefreshIndicator(
                   onRefresh: loadNotifications,
