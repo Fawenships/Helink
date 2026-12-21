@@ -1,0 +1,5 @@
+HELINK - fichiers complets corriges
+
+Copier et fusionner lib et supabase dans la racine du depot HELINK, et remplacer pubspec.yaml.
+Le formulaire de publication accepte le texte seul, le texte avec image, et les textes longs avec paragraphes (aucune limite Dart de 2200 caracteres).
+Ne pas executer la migration SQL avant verification du schema et des politiques RLS Supabase.
