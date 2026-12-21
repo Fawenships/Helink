@@ -1,8 +1,30 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'core/hel_link_strings.dart';
+import 'features/community/community_pages.dart';
 import 'supabase_config.dart';
 
-Future<void> main() async {
+// ============================================================
+// HELINK — CONFIGURATION
+// ============================================================
+
+const Color black = Color(0xFF262626);
+const Color grey = Color(0xFF8E8E8E);
+const Color border = Color(0xFFDBDBDB);
+const Color blue = Color(0xFF0095F6);
+const Color red = Color(0xFFFF3040);
+const Color background = Color(0xFFFFFFFF);
+
+final supabase = Supabase.instance.client;
+final picker = ImagePicker();
+
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Supabase.initialize(
@@ -13,36 +35,610 @@ Future<void> main() async {
   runApp(const HelinkApp());
 }
 
-final supabase = Supabase.instance.client;
-
-const Color primaryColor = Color(0xFF24113F);
-const Color secondaryColor = Color(0xFF4B2481);
-const Color backgroundColor = Color(0xFFF7F7FA);
-
-// APPLICATION
-
 class HelinkApp extends StatelessWidget {
   const HelinkApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'HELINK',
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: backgroundColor,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: secondaryColor,
+    return ValueListenableBuilder<Locale>(
+      valueListenable: HelinkLocaleController.current,
+      builder: (context, currentLocale, _) => MaterialApp(
+        locale: currentLocale,
+        supportedLocales: HelinkStrings.supportedLocales,
+        localizationsDelegates: const [
+          HelinkStrings.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        title: 'HELINK',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          scaffoldBackgroundColor: background,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: blue,
+            primary: blue,
+          ),
+          appBarTheme: const AppBarTheme(
+            backgroundColor: background,
+            foregroundColor: black,
+            elevation: 0,
+            centerTitle: false,
+          ),
         ),
-        fontFamily: 'Roboto',
+        home: const SplashScreen(),
       ),
-      home: const AuthGate(),
     );
   }
 }
 
+// ============================================================
+// OUTILS
+// ============================================================
+
+String displayName(Map<String, dynamic>? profile) {
+  final name = profile?['display_name']?.toString().trim();
+
+  if (name != null && name.isNotEmpty) return name;
+
+  final username = profile?['username']?.toString();
+
+  if (username != null && username.isNotEmpty) return username;
+
+  return 'Membre HELINK';
+}
+
+String avatarUrl(Map<String, dynamic>? profile) {
+  return profile?['avatar_url']?.toString() ?? '';
+}
+
+String username(Map<String, dynamic>? profile) {
+  return profile?['username']?.toString() ?? '';
+}
+
+String errorText(Object error) {
+  if (error is PostgrestException) {
+    return error.message;
+  }
+
+  if (error is StorageException) {
+    return error.message;
+  }
+
+  return error.toString();
+}
+
+Future<Set<String>> moderatedContentIds(String type) async {
+  try {
+    final result = await supabase.rpc(
+      'helink_hidden_content_ids',
+      params: {'p_type': type},
+    );
+    return List<dynamic>.from(result).map((id) => id.toString()).toSet();
+  } catch (_) {
+    // Keep existing public screens usable until the additive migration is
+    // applied; server-side RLS remains authoritative for row access.
+    return {};
+  }
+}
+
+Future<Set<String>> myBlockedMemberIds() async {
+  try {
+    final result = await supabase.rpc('helink_my_blocked_member_ids');
+    return List<dynamic>.from(result).map((id) => id.toString()).toSet();
+  } catch (_) {
+    return {};
+  }
+}
+
+void showNotice(BuildContext context, String message) {
+  if (!context.mounted) return;
+
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(message)),
+  );
+}
+
+Future<Map<String, dynamic>?> getProfile(String id, {bool force = false}) {
+  return ProfileStore.instance.get(id, force: force);
+}
+
+// ============================================================
+// SYNCHRONISATION CENTRALISÉE DES PROFILS (cache + Realtime)
+// ============================================================
+
+/// Source unique des profils de l'application.
+///
+/// - Un seul cache : chaque profil n'est demandé qu'une fois à Supabase.
+/// - Les requêtes en double sont fusionnées (une seule requête en vol par id).
+/// - Un abonnement Realtime unique met le cache à jour quand un profil change.
+/// - Toute page qui affiche un profil écoute ce store (voir ProfileBuilder),
+///   donc une modification est visible partout immédiatement.
+class ProfileStore extends ChangeNotifier {
+  ProfileStore._();
+
+  static final ProfileStore instance = ProfileStore._();
+
+  final Map<String, Map<String, dynamic>> _cache = {};
+  final Map<String, Future<Map<String, dynamic>?>> _pending = {};
+  final Set<String> _absent = {};
+
+  RealtimeChannel? _channel;
+
+  // Incrémenté à l'arrêt : ignore les réponses réseau arrivées trop tard
+  // (par exemple après une déconnexion).
+  int _generation = 0;
+
+  /// Lecture instantanée dans le cache (sans réseau).
+  Map<String, dynamic>? peek(String id) => _cache[id];
+
+  /// Retourne le profil (cache d'abord). `force` impose un rechargement.
+  Future<Map<String, dynamic>?> get(String id, {bool force = false}) {
+    if (id.isEmpty) return Future.value(null);
+
+    if (!force) {
+      final cached = _cache[id];
+      if (cached != null) return Future.value(cached);
+
+      if (_absent.contains(id)) return Future.value(null);
+
+      final pending = _pending[id];
+      if (pending != null) return pending;
+    }
+
+    final future = _fetchOne(id, _generation);
+    _pending[id] = future;
+
+    return future.whenComplete(() {
+      if (identical(_pending[id], future)) _pending.remove(id);
+    });
+  }
+
+  Future<Map<String, dynamic>?> _fetchOne(String id, int generation) async {
+    final row = await supabase
+        .from('profiles')
+        .select()
+        .eq('id', id)
+        .maybeSingle();
+
+    if (generation != _generation) return row;
+
+    if (row == null) {
+      _absent.add(id);
+      return null;
+    }
+
+    if (_merge(row)) notifyListeners();
+
+    return _cache[id];
+  }
+
+  /// Déclenche le chargement d'un profil absent du cache (sans attendre).
+  void ensure(String id) {
+    if (id.isEmpty ||
+        _cache.containsKey(id) ||
+        _absent.contains(id) ||
+        _pending.containsKey(id)) {
+      return;
+    }
+
+    unawaited(get(id).then<void>((_) {}, onError: (Object _) {}));
+  }
+
+  /// Charge plusieurs profils en une seule requête (évite le N+1).
+  Future<void> prefetch(Iterable<Object?> ids) async {
+    final missing = ids
+        .where((id) => id != null)
+        .map((id) => id.toString())
+        .where((id) =>
+            id.isNotEmpty && !_cache.containsKey(id) && !_absent.contains(id))
+        .toSet()
+        .toList();
+
+    if (missing.isEmpty) return;
+
+    final generation = _generation;
+    final rows = await _fetchMany(missing);
+
+    if (generation != _generation) return;
+
+    final found = <String>{};
+    var changed = false;
+
+    for (final row in rows) {
+      found.add(row['id'].toString());
+      if (_merge(row)) changed = true;
+    }
+
+    for (final id in missing) {
+      if (!found.contains(id)) _absent.add(id);
+    }
+
+    if (changed) notifyListeners();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchMany(List<String> ids) async {
+    final rows = <Map<String, dynamic>>[];
+
+    // Paquets de 100 pour garder des URL de requête raisonnables.
+    for (var i = 0; i < ids.length; i += 100) {
+      final end = i + 100 > ids.length ? ids.length : i + 100;
+
+      final result = await supabase
+          .from('profiles')
+          .select()
+          .inFilter('id', ids.sublist(i, end));
+
+      rows.addAll(List<Map<String, dynamic>>.from(result));
+    }
+
+    return rows;
+  }
+
+  /// Enregistre un profil connu (après une modification réussie, ou venant
+  /// d'une recherche) et prévient toutes les pages concernées.
+  void put(Map<String, dynamic> row) {
+    if (_merge(row)) notifyListeners();
+  }
+
+  bool _merge(Map<String, dynamic> row) {
+    final id = row['id']?.toString();
+
+    if (id == null || id.isEmpty) return false;
+
+    _absent.remove(id);
+
+    final old = _cache[id];
+    final next = <String, dynamic>{...?old, ...row};
+
+    if (old != null && _sameRow(old, next)) return false;
+
+    _cache[id] = next;
+    return true;
+  }
+
+  bool _sameRow(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (a.length != b.length) return false;
+
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || a[key] != b[key]) return false;
+    }
+
+    return true;
+  }
+
+  /// Recharge les profils déjà connus (après une reconnexion Realtime, pour
+  /// rattraper d'éventuels changements manqués).
+  Future<void> refreshAll() async {
+    final ids = _cache.keys.toList();
+
+    if (ids.isEmpty) return;
+
+    final generation = _generation;
+
+    try {
+      final rows = await _fetchMany(ids);
+
+      if (generation != _generation) return;
+
+      var changed = false;
+
+      for (final row in rows) {
+        if (_merge(row)) changed = true;
+      }
+
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Démarre l'abonnement Realtime (un seul, quel que soit le nombre d'appels).
+  void start() {
+    if (_channel != null) return;
+
+    final channel = supabase.channel(
+      'helink-profiles-${DateTime.now().microsecondsSinceEpoch}',
+    );
+
+    _channel = channel;
+
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: _onRealtimeChange,
+        )
+        .subscribe((status, error) {
+      if (!identical(_channel, channel)) return;
+
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        unawaited(refreshAll());
+      }
+    });
+  }
+
+  void _onRealtimeChange(PostgresChangePayload payload) {
+    if (payload.eventType == PostgresChangeEvent.delete) {
+      final id = payload.oldRecord['id']?.toString();
+
+      if (id != null && _cache.remove(id) != null) {
+        _absent.add(id);
+        notifyListeners();
+      }
+
+      return;
+    }
+
+    final id = payload.newRecord['id']?.toString();
+
+    if (id == null) return;
+
+    // On ne garde que les profils réellement affichés dans l'application.
+    if (!_cache.containsKey(id)) {
+      _absent.remove(id);
+      return;
+    }
+
+    if (_merge(payload.newRecord)) notifyListeners();
+  }
+
+  /// Arrête Realtime et vide le cache (déconnexion / fermeture de l'écran
+  /// principal) : aucun abonnement ne reste actif.
+  Future<void> stop() async {
+    _generation++;
+
+    _cache.clear();
+    _pending.clear();
+    _absent.clear();
+
+    final channel = _channel;
+    _channel = null;
+
+    if (channel != null) {
+      try {
+        await supabase.removeChannel(channel);
+      } catch (_) {}
+    }
+  }
+}
+
+/// Synchronisation des publications : un compteur qui change quand une
+/// publication est ajoutée ou supprimée (par l'utilisateur, ou par un autre
+/// membre via Realtime). Les pages concernées se rechargent en silence.
+class PostsSync {
+  PostsSync._();
+
+  static final PostsSync instance = PostsSync._();
+
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  RealtimeChannel? _channel;
+  Timer? _debounce;
+
+  /// À appeler après une opération réussie sur les publications.
+  void bump() {
+    revision.value++;
+  }
+
+  void start() {
+    if (_channel != null) return;
+
+    final channel = supabase.channel(
+      'helink-posts-${DateTime.now().microsecondsSinceEpoch}',
+    );
+
+    _channel = channel;
+
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'posts',
+          callback: (payload) {
+            // Nos propres ajouts ont déjà déclenché bump() localement.
+            if (payload.eventType == PostgresChangeEvent.insert &&
+                payload.newRecord['user_id'] ==
+                    supabase.auth.currentUser?.id) {
+              return;
+            }
+
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 300), bump);
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> stop() async {
+    _debounce?.cancel();
+    _debounce = null;
+
+    final channel = _channel;
+    _channel = null;
+
+    if (channel != null) {
+      try {
+        await supabase.removeChannel(channel);
+      } catch (_) {}
+    }
+  }
+}
+
+/// Affiche un profil toujours à jour : se reconstruit dès que le ProfileStore
+/// change. `initial` sert de valeur de secours en attendant le chargement.
+class ProfileBuilder extends StatelessWidget {
+  final String userId;
+  final Map<String, dynamic>? initial;
+  final Widget Function(BuildContext context, Map<String, dynamic>? profile)
+      builder;
+
+  const ProfileBuilder({
+    super.key,
+    required this.userId,
+    this.initial,
+    required this.builder,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: ProfileStore.instance,
+      builder: (context, _) {
+        final store = ProfileStore.instance;
+        final cached = store.peek(userId);
+
+        if (cached == null) store.ensure(userId);
+
+        return builder(context, cached ?? initial);
+      },
+    );
+  }
+}
+
+Future<String> uploadImage({
+  required String bucket,
+  required Uint8List bytes,
+  required String originalName,
+  required String userId,
+  String? mimeType,
+}) async {
+  var extension = originalName.contains('.')
+      ? originalName.split('.').last.toLowerCase()
+      : 'jpg';
+
+  // Sur Flutter Web, le nom du fichier peut être un identifiant sans
+  // extension fiable : le type MIME fourni par le navigateur fait foi.
+  if (mimeType == 'image/png') {
+    extension = 'png';
+  } else if (mimeType == 'image/webp') {
+    extension = 'webp';
+  } else if (mimeType == 'image/jpeg') {
+    extension = 'jpg';
+  }
+
+  const allowed = ['jpg', 'jpeg', 'png', 'webp'];
+
+  if (!allowed.contains(extension)) {
+    throw Exception('Format d’image non accepté.');
+  }
+
+  final contentType = switch (extension) {
+    'png' => 'image/png',
+    'webp' => 'image/webp',
+    _ => 'image/jpeg',
+  };
+
+  final fileName =
+      '${DateTime.now().microsecondsSinceEpoch}.$extension';
+
+  final path = '$userId/$fileName';
+
+  await supabase.storage.from(bucket).uploadBinary(
+    path,
+    bytes,
+    fileOptions: FileOptions(
+      contentType: contentType,
+      upsert: false,
+    ),
+  );
+
+  return supabase.storage.from(bucket).getPublicUrl(path);
+}
+
+// ============================================================
 // AUTHENTIFICATION
+// ============================================================
+
+// ---------- AJOUT : écran de démarrage (Splash Screen) ----------
+
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _fade;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+
+    _fade = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOut,
+    );
+
+    _controller.forward();
+
+    // Après 2 secondes : AuthGate choisit la bonne page
+    // (accueil si connecté, connexion sinon).
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+
+      Navigator.of(context).pushReplacement(
+        PageRouteBuilder(
+          transitionDuration: const Duration(milliseconds: 500),
+          pageBuilder: (_, __, ___) => const AuthGate(),
+          transitionsBuilder: (_, animation, __, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+        ),
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: background,
+      body: Center(
+        child: FadeTransition(
+          opacity: _fade,
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.people_alt_outlined,
+                size: 55,
+                color: black,
+              ),
+              SizedBox(height: 12),
+              Text(
+                'HELINK',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 3,
+                  color: black,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------- FIN AJOUT ----------
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -52,83 +648,78 @@ class AuthGate extends StatelessWidget {
     return StreamBuilder<AuthState>(
       stream: supabase.auth.onAuthStateChange,
       builder: (context, snapshot) {
-        if (supabase.auth.currentSession != null) {
-          return const HomeScreen();
+        final user = supabase.auth.currentUser;
+
+        if (user == null) {
+          return const AuthPage();
         }
 
-        return const LoginPage();
+        return const MainShell();
       },
     );
   }
 }
 
-class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+class AuthPage extends StatefulWidget {
+  const AuthPage({super.key});
 
   @override
-  State<LoginPage> createState() => _LoginPageState();
+  State<AuthPage> createState() => _AuthPageState();
 }
 
-class _LoginPageState extends State<LoginPage> {
-  final emailController = TextEditingController();
-  final passwordController = TextEditingController();
+class _AuthPageState extends State<AuthPage> {
+  final email = TextEditingController();
+  final password = TextEditingController();
+  final name = TextEditingController();
 
-  bool isLoading = false;
-  bool isRegister = false;
-
-  void showMessage(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-  }
+  bool signup = false;
+  bool loading = false;
+  bool obscure = true;
 
   Future<void> authenticate() async {
-    final email = emailController.text.trim();
-    final password = passwordController.text.trim();
+    if (loading) return;
 
-    if (email.isEmpty || password.isEmpty) {
-      showMessage('Veuillez remplir tous les champs.');
-      return;
-    }
-
-    if (password.length < 6) {
-      showMessage('Le mot de passe doit contenir au moins 6 caractères.');
-      return;
-    }
-
-    setState(() => isLoading = true);
+    setState(() => loading = true);
 
     try {
-      if (isRegister) {
-        await supabase.auth.signUp(
-          email: email,
-          password: password,
-        );
+  if (signup) {
+    await supabase.auth.signUp(
+      email: email.text.trim(),
+      password: password.text,
+      emailRedirectTo: 'https://fawenships.github.io/Helink/',
+      data: {
+        'display_name': name.text.trim(),
+      },
+    );
 
-        showMessage(
-          'Inscription envoyée. Vérifiez votre adresse e-mail si nécessaire.',
+        if (!mounted) return;
+
+        showNotice(
+          context,
+          'Inscription envoyée. Vérifie ton adresse e-mail si une confirmation est demandée.',
         );
       } else {
         await supabase.auth.signInWithPassword(
-          email: email,
-          password: password,
+          email: email.text.trim(),
+          password: password.text,
         );
       }
-    } on AuthException catch (e) {
-      showMessage(e.message);
     } catch (e) {
-      showMessage('Une erreur est survenue.');
+      if (mounted) {
+        showNotice(context, errorText(e));
+      }
     } finally {
       if (mounted) {
-        setState(() => isLoading = false);
+        setState(() => loading = false);
       }
     }
   }
 
   @override
   void dispose() {
-    emailController.dispose();
-    passwordController.dispose();
+    email.dispose();
+    password.dispose();
+    name.dispose();
     super.dispose();
   }
 
@@ -137,88 +728,89 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(25),
+          padding: const EdgeInsets.all(28),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
+            constraints: const BoxConstraints(maxWidth: 380),
             child: Column(
               children: [
                 const Icon(
-                  Icons.hub,
-                  color: secondaryColor,
-                  size: 65,
+                  Icons.people_alt_outlined,
+                  size: 55,
+                  color: black,
                 ),
-                const SizedBox(height: 15),
+                const SizedBox(height: 12),
                 const Text(
                   'HELINK',
                   style: TextStyle(
-                    color: primaryColor,
-                    fontSize: 34,
+                    fontSize: 32,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 3,
                   ),
                 ),
+                const SizedBox(height: 8),
                 const Text(
                   'One Community. Generations Connected.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.black54),
+                  style: TextStyle(color: grey),
                 ),
-                const SizedBox(height: 40),
-                Text(
-                  isRegister ? 'Créer un compte' : 'Bienvenue',
-                  style: const TextStyle(
-                    color: primaryColor,
-                    fontSize: 25,
-                    fontWeight: FontWeight.bold,
+                const SizedBox(height: 35),
+                if (signup)
+                  TextField(
+                    controller: name,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom complet',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 25),
+                if (signup) const SizedBox(height: 14),
                 TextField(
-                  controller: emailController,
+                  controller: email,
                   keyboardType: TextInputType.emailAddress,
                   decoration: const InputDecoration(
                     labelText: 'Adresse e-mail',
-                    prefixIcon: Icon(Icons.email_outlined),
                     border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 15),
+                const SizedBox(height: 14),
                 TextField(
-                  controller: passwordController,
-                  obscureText: true,
-                  decoration: const InputDecoration(
+                  controller: password,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
                     labelText: 'Mot de passe',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      onPressed: () {
+                        setState(() => obscure = !obscure);
+                      },
+                      icon: Icon(
+                        obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 22),
                 SizedBox(
                   width: double.infinity,
-                  height: 50,
+                  height: 48,
                   child: FilledButton(
-                    onPressed: isLoading ? null : authenticate,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: secondaryColor,
-                    ),
-                    child: isLoading
+                    onPressed: loading ? null : authenticate,
+                    child: loading
                         ? const CircularProgressIndicator(
                             color: Colors.white,
                           )
-                        : Text(
-                            isRegister
-                                ? 'Créer mon compte'
-                                : 'Se connecter',
-                          ),
+                        : Text(signup ? 'Créer un compte' : 'Connexion'),
                   ),
                 ),
                 TextButton(
                   onPressed: () {
-                    setState(() => isRegister = !isRegister);
+                    setState(() => signup = !signup);
                   },
                   child: Text(
-                    isRegister
-                        ? 'Déjà inscrit ? Se connecter'
-                        : 'Créer un nouveau compte',
+                    signup
+                        ? 'Déjà membre ? Se connecter'
+                        : 'Créer un compte',
                   ),
                 ),
               ],
@@ -230,96 +822,105 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+// ============================================================
 // NAVIGATION PRINCIPALE
+// ============================================================
 
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+class MainShell extends StatefulWidget {
+  const MainShell({super.key});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  State<MainShell> createState() => _MainShellState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  int selectedIndex = 0;
-  int postsRefreshVersion = 0;
+class _MainShellState extends State<MainShell> {
+  int index = 0;
 
-  final titles = [
-    'HELINK',
-    'Découvrir',
-    'Publier',
-    'Messages',
-    'Mon profil',
+  @override
+  void initState() {
+    super.initState();
+
+    // Abonnements Realtime : démarrés ici, annulés dans dispose().
+    ProfileStore.instance.start();
+    PostsSync.instance.start();
+
+    final user = supabase.auth.currentUser;
+    if (user != null) ProfileStore.instance.ensure(user.id);
+  }
+
+  @override
+  void dispose() {
+    unawaited(ProfileStore.instance.stop());
+    unawaited(PostsSync.instance.stop());
+    super.dispose();
+  }
+
+  final pages = const [
+    FeedPage(),
+    ExplorePage(),
+    CreatePostPage(),
+    InboxPage(),
+    ProfilePage(),
   ];
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      AccueilPage(
-        key: ValueKey(postsRefreshVersion),
-      ),
-      const DecouvrirPage(),
-      PublierPage(
-        onPublished: () {
-          setState(() {
-            postsRefreshVersion++;
-            selectedIndex = 0;
-          });
-        },
-      ),
-      const MessagesPage(),
-      const ProfilPage(),
-    ];
-
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        title: Text(
-          titles[selectedIndex],
-          style: const TextStyle(
-            color: primaryColor,
+        title: const Text(
+          'HELINK',
+          style: TextStyle(
             fontWeight: FontWeight.bold,
+            letterSpacing: 2,
           ),
         ),
         actions: [
           IconButton(
+            tooltip: 'Communauté',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CommunityHubPage()),
+            ),
+            icon: const Icon(Icons.groups_outlined),
+          ),
+          IconButton(
             onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Les notifications arrivent bientôt.'),
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const NotificationsPage(),
                 ),
               );
             },
-            icon: const Icon(
-              Icons.notifications_none,
-              color: primaryColor,
-            ),
+            icon: const Icon(Icons.favorite_border),
           ),
         ],
       ),
       body: IndexedStack(
-        index: selectedIndex,
+        index: index,
         children: pages,
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() => selectedIndex = index);
+        selectedIndex: index,
+        onDestinationSelected: (value) {
+          setState(() => index = value);
         },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
             label: 'Accueil',
           ),
           NavigationDestination(
             icon: Icon(Icons.search),
-            label: 'Découvrir',
+            label: 'Recherche',
           ),
           NavigationDestination(
-            icon: Icon(Icons.add_circle_outline),
+            icon: Icon(Icons.add_box_outlined),
             label: 'Publier',
           ),
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
+            icon: Icon(Icons.send_outlined),
             label: 'Messages',
           ),
           NavigationDestination(
@@ -332,499 +933,2746 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-// ACCUEIL
+// ============================================================
+// AVATAR
+// ============================================================
 
-class AccueilPage extends StatelessWidget {
-  const AccueilPage({super.key});
+class UserAvatar extends StatelessWidget {
+  final String url;
+  final double size;
+  final String? fallback;
+  final Uint8List? previewBytes;
+
+  const UserAvatar({
+    super.key,
+    required this.url,
+    this.size = 42,
+    this.fallback,
+    this.previewBytes,
+  });
+
+  Widget _initial() {
+    return Text(
+      (fallback?.isNotEmpty == true ? fallback![0] : 'H').toUpperCase(),
+      style: const TextStyle(
+        color: black,
+        fontWeight: FontWeight.bold,
+      ),
+    );
+  }
+
+  Widget _fallbackBox() {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Center(child: _initial()),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text(
-          'Bienvenue sur HELINK',
-          style: TextStyle(
-            fontSize: 25,
-            fontWeight: FontWeight.bold,
-            color: primaryColor,
-          ),
-        ),
-        const SizedBox(height: 8),
-        const Text('One Community. Generations Connected.'),
-        const SizedBox(height: 22),
-        Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [primaryColor, secondaryColor],
-            ),
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'ENSEMBLE, PLUS LOIN.',
-                style: TextStyle(color: Colors.white70),
-              ),
-              SizedBox(height: 15),
-              Text(
-                'Votre communauté,\nà portée de main.',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 27,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 25),
-        const Text(
-          'Actualités de la communauté',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: primaryColor,
-          ),
-        ),
-        const SizedBox(height: 15),
-        const PublicationsList(),
-      ],
+    Widget? image;
+
+    if (previewBytes != null) {
+      // Aperçu local de la photo choisie (avant/pendant l'envoi).
+      image = Image.memory(
+        previewBytes!,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _fallbackBox(),
+      );
+    } else if (url.isNotEmpty) {
+      image = Image.network(
+        url,
+        key: ValueKey(url),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        // Si l'image ne se charge pas : on affiche l'initiale.
+        errorBuilder: (_, __, ___) => _fallbackBox(),
+      );
+    }
+
+    return CircleAvatar(
+      radius: size / 2,
+      backgroundColor: border,
+      child: image == null ? _initial() : ClipOval(child: image),
     );
   }
 }
 
-// PUBLICATIONS
+// ============================================================
+// STORIES
+// ============================================================
 
-class PublicationsList extends StatefulWidget {
-  const PublicationsList({super.key});
+class StoriesStrip extends StatefulWidget {
+  const StoriesStrip({super.key});
 
   @override
-  State<PublicationsList> createState() => _PublicationsListState();
+  State<StoriesStrip> createState() => _StoriesStripState();
 }
 
-class _PublicationsListState extends State<PublicationsList> {
-  late Future<List<Map<String, dynamic>>> future;
+class _StoriesStripState extends State<StoriesStrip> {
+  List<Map<String, dynamic>> stories = [];
+  bool loading = true;
 
   @override
   void initState() {
     super.initState();
-    future = loadPosts();
+    loadStories();
   }
 
-  Future<List<Map<String, dynamic>>> loadPosts() async {
-    final result = await supabase
-        .from('posts')
-        .select()
-        .order('created_at', ascending: false);
-
-    return List<Map<String, dynamic>>.from(result);
-  }
-
-  Future<void> refreshPosts() async {
-    setState(() {
-      future = loadPosts();
-    });
-    await future;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: future,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(),
-          );
-        }
-
-        if (snapshot.hasError) {
-          return const Text(
-            'Impossible de charger les publications.',
-          );
-        }
-
-        final posts = snapshot.data ?? [];
-
-        if (posts.isEmpty) {
-          return const Card(
-            child: Padding(
-              padding: EdgeInsets.all(22),
-              child: Text(
-                'Aucune publication pour le moment.',
-                textAlign: TextAlign.center,
-              ),
-            ),
-          );
-        }
-
-        return Column(
-          children: posts.map((post) {
-            return Card(
-              margin: const EdgeInsets.only(bottom: 12),
-              child: ListTile(
-                leading: const CircleAvatar(
-                  child: Icon(Icons.person),
-                ),
-                title: Text(
-                  post['content']?.toString() ?? '',
-                ),
-                subtitle: Text(
-                  post['created_at']?.toString() ?? '',
-                ),
-              ),
-            );
-          }).toList(),
-        );
-      },
-    );
-  }
-}
-
-// DECOUVRIR
-
-class DecouvrirPage extends StatefulWidget {
-  const DecouvrirPage({super.key});
-
-  @override
-  State<DecouvrirPage> createState() => _DecouvrirPageState();
-}
-
-class _DecouvrirPageState extends State<DecouvrirPage> {
-  final controller = TextEditingController();
-
-  List<Map<String, dynamic>> members = [];
-  bool loading = false;
-
-  Future<void> searchMembers(String value) async {
-    if (value.trim().isEmpty) {
-      setState(() => members = []);
-      return;
-    }
-
-    setState(() => loading = true);
-
+  Future<void> loadStories() async {
     try {
       final result = await supabase
-          .from('profiles')
-          .select('id, username, display_name, bio')
-          .ilike('display_name', '%${value.trim()}%')
-          .limit(20);
+          .from('stories')
+          .select()
+          .gt('expires_at', DateTime.now().toUtc().toIso8601String())
+          .order('created_at', ascending: false);
 
-      if (mounted) {
-        setState(() {
-          members = List<Map<String, dynamic>>.from(result);
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Erreur pendant la recherche.'),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
-    }
-  }
+      final list = List<Map<String, dynamic>>.from(result);
 
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text(
-          'Découvrir les membres',
-          style: TextStyle(
-            fontSize: 23,
-            fontWeight: FontWeight.bold,
-            color: primaryColor,
-          ),
-        ),
-        const SizedBox(height: 18),
-        TextField(
-          controller: controller,
-          onChanged: searchMembers,
-          decoration: const InputDecoration(
-            hintText: 'Rechercher un membre...',
-            prefixIcon: Icon(Icons.search),
-            filled: true,
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 20),
-        if (loading)
-          const Center(
-            child: CircularProgressIndicator(),
-          ),
-        ...members.map(
-          (member) => Card(
-            child: ListTile(
-              leading: const CircleAvatar(
-                child: Icon(Icons.person),
-              ),
-              title: Text(
-                member['display_name']?.toString() ??
-                    member['username']?.toString() ??
-                    'Membre HELINK',
-              ),
-              subtitle: Text(
-                member['bio']?.toString() ?? '',
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// PUBLIER
-
-class PublierPage extends StatefulWidget {
-  final VoidCallback onPublished;
-
-  const PublierPage({
-    super.key,
-    required this.onPublished,
-  });
-
-  @override
-  State<PublierPage> createState() => _PublierPageState();
-}
-
-class _PublierPageState extends State<PublierPage> {
-  final controller = TextEditingController();
-  bool loading = false;
-
-  Future<void> publish() async {
-    final content = controller.text.trim();
-    final user = supabase.auth.currentUser;
-
-    if (content.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Écrivez une publication.'),
-        ),
-      );
-      return;
-    }
-
-    if (user == null) return;
-
-    setState(() => loading = true);
-
-    try {
-      await supabase.from('posts').insert({
-        'user_id': user.id,
-        'content': content,
-      });
-
-      controller.clear();
+      try {
+        await ProfileStore.instance.prefetch(list.map((s) => s['user_id']));
+      } catch (_) {}
 
       if (!mounted) return;
 
-      widget.onPublished();
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Publication envoyée avec succès.'),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Impossible de publier. Vérifiez les permissions.',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
+      setState(() {
+        stories = list;
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loading = false);
     }
   }
 
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
+  Future<void> createStory() async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+
+    try {
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+
+      if (file == null) return;
+
+      final bytes = await file.readAsBytes();
+
+      if (bytes.length > 10 * 1024 * 1024) {
+        throw Exception('Image trop volumineuse.');
+      }
+
+      final url = await uploadImage(
+        bucket: 'stories',
+        bytes: bytes,
+        originalName: file.name,
+        userId: user.id,
+      );
+
+      final now = DateTime.now().toUtc();
+
+      await supabase.from('stories').insert({
+        'user_id': user.id,
+        'image_url': url,
+        'created_at': now.toIso8601String(),
+        'expires_at': now.add(const Duration(hours: 24)).toIso8601String(),
+      });
+
+      await loadStories();
+
+      if (mounted) showNotice(context, 'Story publiée.');
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<Map<String, dynamic>?> storyProfile(String id) {
+    return getProfile(id);
+  }
+
+  void openStory(Map<String, dynamic> story) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StoryViewer(story: story),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text(
-          'Partager avec la communauté',
-          style: TextStyle(
-            color: primaryColor,
-            fontSize: 23,
-            fontWeight: FontWeight.bold,
+    if (loading) {
+      return const SizedBox(
+        height: 95,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return SizedBox(
+      height: 105,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        children: [
+          GestureDetector(
+            onTap: createStory,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: Column(
+                children: [
+                  CircleAvatar(
+                    radius: 31,
+                    backgroundColor: border,
+                    child: Icon(Icons.add, size: 30, color: black),
+                  ),
+                  SizedBox(height: 6),
+                  Text('Votre story', style: TextStyle(fontSize: 11)),
+                ],
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 20),
-        TextField(
-          controller: controller,
-          maxLines: 7,
-          decoration: const InputDecoration(
-            hintText: 'Que souhaitez-vous partager ?',
-            filled: true,
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton(
-          onPressed: loading ? null : publish,
-          style: FilledButton.styleFrom(
-            backgroundColor: secondaryColor,
-          ),
-          child: loading
-              ? const CircularProgressIndicator(
-                  color: Colors.white,
-                )
-              : const Text('Publier'),
-        ),
-      ],
+          ...stories.map((story) {
+            return ProfileBuilder(
+              userId: story['user_id'].toString(),
+              builder: (context, profile) {
+                return GestureDetector(
+                  onTap: () => openStory(story),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              colors: [
+                                Colors.yellow,
+                                Colors.orange,
+                                Colors.pink,
+                                Colors.purple,
+                              ],
+                            ),
+                          ),
+                          child: UserAvatar(
+                            url: avatarUrl(profile),
+                            fallback: displayName(profile),
+                            size: 56,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: 65,
+                          child: Text(
+                            displayName(profile),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 10),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          }),
+        ],
+      ),
     );
   }
 }
 
-// MESSAGES
+class StoryViewer extends StatelessWidget {
+  final Map<String, dynamic> story;
 
-class MessagesPage extends StatelessWidget {
-  const MessagesPage({super.key});
+  const StoryViewer({super.key, required this.story});
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
-      child: Padding(
-        padding: EdgeInsets.all(25),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.chat_bubble_outline,
-              size: 55,
-              color: secondaryColor,
-            ),
-            SizedBox(height: 15),
-            Text(
-              'Messagerie HELINK',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: primaryColor,
-              ),
-            ),
-            SizedBox(height: 8),
-            Text(
-              'La messagerie privée sera ajoutée dans la prochaine étape.',
-              textAlign: TextAlign.center,
-            ),
-          ],
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          child: Image.network(
+            story['image_url'].toString(),
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) {
+              return const Text(
+                'Image indisponible',
+                style: TextStyle(color: Colors.white),
+              );
+            },
+          ),
         ),
       ),
     );
   }
 }
 
-// PROFIL
+// ============================================================
+// FIL D'ACTUALITÉ
+// ============================================================
 
-class ProfilPage extends StatelessWidget {
-  const ProfilPage({super.key});
+class FeedPage extends StatefulWidget {
+  const FeedPage({super.key});
 
-  Future<Map<String, dynamic>?> loadProfile() async {
-    final user = supabase.auth.currentUser;
+  @override
+  State<FeedPage> createState() => _FeedPageState();
+}
 
-    if (user == null) return null;
+class _FeedPageState extends State<FeedPage> {
+  List<Map<String, dynamic>> posts = [];
+  bool loading = true;
 
-    final result = await supabase
-        .from('profiles')
-        .select()
-        .eq('id', user.id)
-        .maybeSingle();
+  int _loadId = 0;
 
-    return result;
+  @override
+  void initState() {
+    super.initState();
+    PostsSync.instance.revision.addListener(_onPostsChanged);
+    loadPosts();
   }
 
-  Future<void> logout(BuildContext context) async {
+  @override
+  void dispose() {
+    PostsSync.instance.revision.removeListener(_onPostsChanged);
+    super.dispose();
+  }
+
+  // Une publication a été ajoutée ou supprimée : rechargement silencieux.
+  void _onPostsChanged() {
+    if (mounted) loadPosts(silent: true);
+  }
+
+  Future<void> loadPosts({bool silent = false}) async {
+    final requestId = ++_loadId;
+
+    try {
+      final result = await supabase
+          .from('posts')
+          .select()
+          .order('created_at', ascending: false);
+
+      final hiddenIds = await moderatedContentIds('post');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((post) => !hiddenIds.contains(post['id'].toString()) &&
+              !blockedIds.contains(post['user_id'].toString()))
+          .toList();
+
+      // Tous les auteurs en une seule requête (au lieu d'une par publication).
+      await ProfileStore.instance.prefetch(list.map((p) => p['user_id']));
+
+      // Une requête plus récente a pris le relais : on ignore celle-ci.
+      if (!mounted || requestId != _loadId) return;
+
+      setState(() {
+        posts = list;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted || requestId != _loadId) return;
+
+      setState(() => loading = false);
+      if (!silent) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> refresh() async {
+    setState(() => loading = true);
+    await loadPosts();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: ListView(
+        children: [
+          const StoriesStrip(),
+          const Divider(height: 1),
+          if (posts.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(40),
+              child: EmptyPanel(
+                icon: Icons.photo_library_outlined,
+                title: 'Aucune publication',
+                message: 'Les nouvelles publications apparaîtront ici.',
+              ),
+            ),
+          ...posts.map(
+            (post) => PostCard(
+              // La clé garde « j'aime » et compteurs attachés à la bonne
+              // publication quand la liste change.
+              key: ValueKey(post['id']),
+              post: post,
+              onChanged: PostsSync.instance.bump,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// PUBLICATION
+// ============================================================
+
+class PostCard extends StatefulWidget {
+  final Map<String, dynamic> post;
+  final VoidCallback onChanged;
+
+  const PostCard({
+    super.key,
+    required this.post,
+    required this.onChanged,
+  });
+
+  @override
+  State<PostCard> createState() => _PostCardState();
+}
+
+class _PostCardState extends State<PostCard> {
+  bool liked = false;
+  int likesCount = 0;
+  bool busy = false;
+
+  String get postId => widget.post['id'].toString();
+
+  @override
+  void initState() {
+    super.initState();
+    loadLikes();
+  }
+
+  Future<void> loadLikes() async {
+    try {
+      final userId = supabase.auth.currentUser!.id;
+
+      final result = await Future.wait<Object?>([
+        supabase.from('likes').count().eq('post_id', postId),
+        supabase
+            .from('likes')
+            .select('user_id')
+            .eq('post_id', postId)
+            .eq('user_id', userId)
+            .maybeSingle(),
+      ]);
+
+      if (!mounted) return;
+
+      setState(() {
+        likesCount = result[0] as int;
+        liked = result[1] != null;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> toggleLike() async {
+    if (busy) return;
+
+    final userId = supabase.auth.currentUser!.id;
+
+    setState(() => busy = true);
+
+    try {
+      if (liked) {
+        await supabase
+            .from('likes')
+            .delete()
+            .eq('post_id', postId)
+            .eq('user_id', userId);
+
+        setState(() {
+          liked = false;
+          likesCount--;
+        });
+      } else {
+        await supabase.from('likes').insert({
+          'post_id': postId,
+          'user_id': userId,
+        });
+
+        setState(() {
+          liked = true;
+          likesCount++;
+        });
+      }
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+      await loadLikes();
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> deletePost() async {
+    final userId = supabase.auth.currentUser!.id;
+
+    if (widget.post['user_id'] != userId) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Supprimer la publication ?'),
+        content: const Text('Cette action est irréversible.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(
+              'Supprimer',
+              style: TextStyle(color: red),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      final imageUrl = widget.post['image_url']?.toString();
+
+      await supabase.from('posts').delete().eq('id', postId);
+
+      // Suppression du fichier uniquement s'il appartient
+      // au propriétaire de la publication.
+      if (imageUrl != null && imageUrl.isNotEmpty) {
+        final marker = '/storage/v1/object/public/posts/';
+
+        if (imageUrl.contains(marker)) {
+          final path = imageUrl.split(marker).last;
+          final expectedPrefix = '$userId/';
+
+          if (path.startsWith(expectedPrefix)) {
+            await supabase.storage.from('posts').remove([path]);
+          }
+        }
+      }
+
+      if (mounted) {
+        showNotice(context, 'Publication supprimée.');
+        widget.onChanged();
+      }
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  void openComments() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CommentsPage(postId: postId),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentUser = supabase.auth.currentUser?.id;
+    final isOwner = widget.post['user_id'] == currentUser;
+
+    final image = widget.post['image_url']?.toString() ?? '';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ProfileBuilder(
+          userId: widget.post['user_id'].toString(),
+          builder: (context, profile) => ListTile(
+            leading: UserAvatar(
+              url: avatarUrl(profile),
+              fallback: displayName(profile),
+            ),
+            title: Text(
+              displayName(profile),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              '@${username(profile)}',
+              style: const TextStyle(color: grey, fontSize: 12),
+            ),
+            trailing: PopupMenuButton<String>(
+              onSelected: (value) {
+                if (value == 'delete' && isOwner) deletePost();
+                if (value == 'report' && !isOwner) {
+                  reportCommunityContent(context, 'post', postId);
+                }
+              },
+              itemBuilder: (_) => [
+                if (isOwner)
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Supprimer'),
+                  )
+                else
+                  const PopupMenuItem(
+                    value: 'report',
+                    child: Text('Signaler'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (image.isNotEmpty)
+          Image.network(
+            image,
+            width: double.infinity,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) {
+              return const SizedBox(
+                height: 180,
+                child: Center(child: Text('Image indisponible')),
+              );
+            },
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          child: Row(
+            children: [
+              IconButton(
+                onPressed: toggleLike,
+                icon: Icon(
+                  liked ? Icons.favorite : Icons.favorite_border,
+                  color: liked ? red : black,
+                ),
+              ),
+              IconButton(
+                onPressed: openComments,
+                icon: const Icon(Icons.mode_comment_outlined),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            '$likesCount J’aime',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+        if (widget.post['content']?.toString().isNotEmpty == true)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(widget.post['content'].toString()),
+          ),
+        const Divider(height: 1),
+      ],
+    );
+  }
+}
+
+// ============================================================
+// CRÉER UNE PUBLICATION
+// ============================================================
+
+class CreatePostPage extends StatefulWidget {
+  const CreatePostPage({super.key});
+
+  @override
+  State<CreatePostPage> createState() => _CreatePostPageState();
+}
+
+class _CreatePostPageState extends State<CreatePostPage> {
+  final controller = TextEditingController();
+
+  Uint8List? imageBytes;
+  String? imageName;
+
+  bool loading = false;
+
+  Future<void> selectImage() async {
+    try {
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+
+      if (file == null) return;
+
+      final bytes = await file.readAsBytes();
+
+      if (bytes.length > 10 * 1024 * 1024) {
+        throw Exception('Image limitée à 10 Mo.');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        imageBytes = bytes;
+        imageName = file.name;
+      });
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> publish() async {
+    if (loading) return;
+
+    final user = supabase.auth.currentUser;
+
+    if (user == null) return;
+
+    final content = controller.text.trim();
+
+    if (content.isEmpty && imageBytes == null) {
+      showNotice(context, 'Ajoute un texte ou une photo.');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    String? uploadedPath;
+
+    try {
+      String? imageUrl;
+
+      if (imageBytes != null) {
+        final original = imageName ?? 'photo.jpg';
+        final extension = original.contains('.')
+            ? original.split('.').last.toLowerCase()
+            : 'jpg';
+
+        const allowed = ['jpg', 'jpeg', 'png', 'webp'];
+
+        if (!allowed.contains(extension)) {
+          throw Exception('Format d’image non accepté.');
+        }
+
+        final fileName =
+            '${DateTime.now().microsecondsSinceEpoch}.$extension';
+
+        uploadedPath = '${user.id}/$fileName';
+
+        final contentType = switch (extension) {
+          'png' => 'image/png',
+          'webp' => 'image/webp',
+          _ => 'image/jpeg',
+        };
+
+        await supabase.storage.from('posts').uploadBinary(
+          uploadedPath,
+          imageBytes!,
+          fileOptions: FileOptions(
+            contentType: contentType,
+            upsert: false,
+          ),
+        );
+
+        imageUrl =
+            supabase.storage.from('posts').getPublicUrl(uploadedPath);
+      }
+
+      await supabase.from('posts').insert({
+        'user_id': user.id,
+        'content': content,
+        'image_url': imageUrl,
+      });
+
+      // Accueil et Profil se rechargent automatiquement.
+      PostsSync.instance.bump();
+
+      if (!mounted) return;
+
+      controller.clear();
+
+      setState(() {
+        imageBytes = null;
+        imageName = null;
+      });
+
+      showNotice(context, 'Publication partagée.');
+
+    } catch (e) {
+      if (uploadedPath != null) {
+        try {
+          await supabase.storage.from('posts').remove([uploadedPath]);
+        } catch (_) {}
+      }
+
+      if (mounted) showNotice(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Nouvelle publication'),
+        actions: [
+          TextButton(
+            onPressed: loading ? null : publish,
+            child: loading
+                ? const SizedBox(
+                    height: 20,
+                    width: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text(
+                    'Partager',
+                    style: TextStyle(
+                      color: blue,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: controller,
+            maxLines: 5,
+            decoration: const InputDecoration(
+              hintText: 'Écrire une légende...',
+              border: InputBorder.none,
+            ),
+          ),
+          const SizedBox(height: 15),
+          if (imageBytes != null)
+            Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.memory(
+                    imageBytes!,
+                    width: double.infinity,
+                    height: 300,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton(
+                    onPressed: () {
+                      setState(() {
+                        imageBytes = null;
+                        imageName = null;
+                      });
+                    },
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: loading ? null : selectImage,
+            icon: const Icon(Icons.photo_library_outlined),
+            label: const Text('Choisir une photo'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// COMMENTAIRES
+// ============================================================
+
+class CommentsPage extends StatefulWidget {
+  final String postId;
+
+  const CommentsPage({super.key, required this.postId});
+
+  @override
+  State<CommentsPage> createState() => _CommentsPageState();
+}
+
+class _CommentsPageState extends State<CommentsPage> {
+  final controller = TextEditingController();
+
+  List<Map<String, dynamic>> comments = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    loadComments();
+  }
+
+  Future<void> loadComments() async {
+    try {
+      final result = await supabase
+          .from('comments')
+          .select()
+          .eq('post_id', widget.postId)
+          .order('created_at');
+
+      final hiddenIds = await moderatedContentIds('comment');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((comment) =>
+              !hiddenIds.contains(comment['id'].toString()) &&
+              !blockedIds.contains(comment['user_id'].toString()))
+          .toList();
+
+      await ProfileStore.instance.prefetch(list.map((c) => c['user_id']));
+
+      if (!mounted) return;
+
+      setState(() {
+        comments = list;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => loading = false);
+      showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> sendComment() async {
+    final text = controller.text.trim();
+
+    if (text.isEmpty) return;
+
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+
+    try {
+      await supabase.from('comments').insert({
+        'post_id': widget.postId,
+        'user_id': user.id,
+        'content': text,
+      });
+
+      controller.clear();
+      await loadComments();
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> deleteComment(Map<String, dynamic> comment) async {
+    final user = supabase.auth.currentUser;
+
+    if (comment['user_id'] != user?.id) return;
+
+    try {
+      await supabase
+          .from('comments')
+          .delete()
+          .eq('id', comment['id']);
+
+      await loadComments();
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Commentaires')),
+      body: Column(
+        children: [
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView(
+                    children: comments.map((comment) {
+                      final own = comment['user_id'] ==
+                          supabase.auth.currentUser?.id;
+
+                      return ProfileBuilder(
+                        userId: comment['user_id'].toString(),
+                        builder: (context, profile) => ListTile(
+                          leading: UserAvatar(
+                            url: avatarUrl(profile),
+                            fallback: displayName(profile),
+                            size: 36,
+                          ),
+                          title: Text(
+                            displayName(profile),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          subtitle: Text(comment['content'].toString()),
+                          trailing: own
+                              ? IconButton(
+                                  onPressed: () => deleteComment(comment),
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: grey,
+                                  ),
+                                )
+                              : null,
+                        ),
+                      );
+                    }).toList(),
+                  ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      decoration: const InputDecoration(
+                        hintText: 'Ajouter un commentaire...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: sendComment,
+                    icon: const Icon(Icons.send, color: blue),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// RECHERCHE
+// ============================================================
+
+class ExplorePage extends StatefulWidget {
+  const ExplorePage({super.key});
+
+  @override
+  State<ExplorePage> createState() => _ExplorePageState();
+}
+
+class _ExplorePageState extends State<ExplorePage> {
+  static const int _pageSize = 30;
+
+  final controller = TextEditingController();
+  final promotionController = TextEditingController();
+  final studyDomainController = TextEditingController();
+  final professionController = TextEditingController();
+
+  List<Map<String, dynamic>> results = [];
+  bool loading = false;
+  bool loadingMore = false;
+  bool hasMore = false;
+  bool searchFailed = false;
+  int _request = 0;
+
+  Timer? timer;
+
+  void search(String value) {
+    // Invalidate an in-flight request immediately, not after the debounce.
+    _request++;
+    timer?.cancel();
+
+    timer = Timer(const Duration(milliseconds: 400), () {
+      searchProfiles(request: _request);
+    });
+  }
+
+  String _escapeLike(String value) => value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('%', r'\%')
+      .replaceAll('_', r'\_');
+
+  String _quotePostgrest(String value) =>
+      '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+
+  Future<void> searchProfiles({required int request, bool append = false}) async {
+    if (append && (loading || loadingMore || !hasMore)) return;
+    final value = controller.text.trim();
+    final promotion = promotionController.text.trim();
+    final domain = studyDomainController.text.trim();
+    final profession = professionController.text.trim();
+    if (value.isEmpty && promotion.isEmpty && domain.isEmpty && profession.isEmpty) {
+      if (mounted && request == _request) {
+        setState(() {
+          results = [];
+          loading = false;
+          loadingMore = false;
+          hasMore = false;
+          searchFailed = false;
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      if (append) {
+        loadingMore = true;
+      } else {
+        loading = true;
+        loadingMore = false;
+        results = [];
+        hasMore = false;
+        searchFailed = false;
+      }
+    });
+
+    try {
+      dynamic query = supabase.from('profiles').select();
+      if (value.isNotEmpty) {
+        final escaped = _quotePostgrest('%${_escapeLike(value)}%');
+        query = query.or(
+          'display_name.ilike.$escaped,username.ilike.$escaped',
+        );
+      }
+      if (promotion.isNotEmpty) {
+        query = query.ilike('promotion', '%${_escapeLike(promotion)}%');
+      }
+      if (domain.isNotEmpty) {
+        query = query.ilike('study_domain', '%${_escapeLike(domain)}%');
+      }
+      if (profession.isNotEmpty) {
+        query = query.ilike('profession', '%${_escapeLike(profession)}%');
+      }
+      final offset = append ? results.length : 0;
+      final result = await query
+          .order('display_name', ascending: true)
+          .order('id', ascending: true)
+          .range(offset, offset + _pageSize - 1);
+
+      if (!mounted || request != _request) return;
+
+      final hiddenIds = await moderatedContentIds('profile');
+      final blockedIds = await myBlockedMemberIds();
+      final list = List<Map<String, dynamic>>.from(result)
+          .where((profile) =>
+              !hiddenIds.contains(profile['id'].toString()) &&
+              !blockedIds.contains(profile['id'].toString()))
+          .toList();
+
+      // Les profils trouvés alimentent le cache central.
+      for (final row in list) {
+        ProfileStore.instance.put(row);
+      }
+
+      setState(() {
+        if (append) {
+          final byId = {for (final row in results) row['id'].toString(): row};
+          for (final row in list) {
+            byId[row['id'].toString()] = row;
+          }
+          results = byId.values.toList();
+        } else {
+          results = list;
+        }
+        hasMore = list.length == _pageSize;
+        loading = false;
+        loadingMore = false;
+        searchFailed = false;
+      });
+    } catch (e) {
+      if (!mounted || request != _request) return;
+
+      setState(() {
+        loading = false;
+        loadingMore = false;
+        searchFailed = true;
+      });
+      showNotice(context, errorText(e));
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    controller.dispose();
+    promotionController.dispose();
+    studyDomainController.dispose();
+    professionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(children: [
+            TextField(
+              controller: controller,
+              onChanged: search,
+              decoration: InputDecoration(
+                hintText: 'Nom ou nom d’utilisateur...',
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: const Color(0xFFF3F3F3),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            LayoutBuilder(builder: (context, constraints) {
+              final width = constraints.maxWidth > 700
+                  ? (constraints.maxWidth - 16) / 3
+                  : constraints.maxWidth;
+              Widget filter(TextEditingController c, String label) => SizedBox(
+                    width: width,
+                    child: TextField(
+                      controller: c,
+                      onChanged: search,
+                      decoration: InputDecoration(
+                        labelText: label,
+                        isDense: true,
+                        border: const OutlineInputBorder(
+                          borderSide: BorderSide(color: border),
+                        ),
+                      ),
+                    ),
+                  );
+              return Wrap(spacing: 8, runSpacing: 8, children: [
+                filter(promotionController, 'Promotion'),
+                filter(studyDomainController, 'Domaine d’études'),
+                filter(professionController, 'Profession'),
+              ]);
+            }),
+          ]),
+        ),
+        if (loading) const LinearProgressIndicator(),
+        Expanded(
+          child: ListView(
+            children: results.map<Widget>((found) {
+              return ProfileBuilder(
+                userId: found['id'].toString(),
+                initial: found,
+                builder: (context, live) {
+                  final profile = live ?? found;
+
+                  return ListTile(
+                    leading: UserAvatar(
+                      url: avatarUrl(profile),
+                      fallback: displayName(profile),
+                    ),
+                    title: Text(displayName(profile)),
+                    subtitle: Text('@${username(profile)}'),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => MemberProfilePage(
+                            profile: profile,
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              );
+            }).toList()
+              ..addAll([
+                if (results.isEmpty && !loading && !searchFailed &&
+                    (controller.text.trim().isNotEmpty ||
+                        promotionController.text.trim().isNotEmpty ||
+                        studyDomainController.text.trim().isNotEmpty ||
+                        professionController.text.trim().isNotEmpty))
+                  const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: EmptyPanel(
+                      icon: Icons.search_off,
+                      title: 'Aucun membre trouvé',
+                      message: 'Essaie d’autres termes ou filtres.',
+                    ),
+                  ),
+                if (hasMore)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Center(
+                      child: TextButton(
+                        onPressed: loadingMore
+                            ? null
+                            : () => searchProfiles(
+                                  request: _request,
+                                  append: true,
+                                ),
+                        child: loadingMore
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Charger plus de membres'),
+                      ),
+                    ),
+                  ),
+              ]),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ============================================================
+// PROFIL D'UN MEMBRE
+// ============================================================
+
+class MemberProfilePage extends StatelessWidget {
+  final Map<String, dynamic> profile;
+
+  const MemberProfilePage({
+    super.key,
+    required this.profile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final id = profile['id'].toString();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profil')),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _loadVisibleMemberPosts(id),
+        builder: (context, snapshot) {
+          final posts = snapshot.data ?? [];
+
+          // Seul l'en-tête réagit aux changements de profil ; la requête des
+          // publications (FutureBuilder) n'est pas relancée.
+          return ProfileBuilder(
+            userId: id,
+            initial: profile,
+            builder: (context, live) {
+              final profile = live ?? this.profile;
+
+              return ListView(
+            children: [
+              const SizedBox(height: 20),
+              Center(
+                child: UserAvatar(
+                  url: avatarUrl(profile),
+                  size: 90,
+                  fallback: displayName(profile),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Center(
+                child: Text(
+                  displayName(profile),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 20,
+                  ),
+                ),
+              ),
+              Center(
+                child: Text(
+                  '@${username(profile)}',
+                  style: const TextStyle(color: grey),
+                ),
+              ),
+              if (profile['bio'] != null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    profile['bio'].toString(),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              if ((profile['promotion']?.toString().trim().isNotEmpty ?? false) ||
+                  (profile['study_domain']?.toString().trim().isNotEmpty ?? false) ||
+                  (profile['profession']?.toString().trim().isNotEmpty ?? false))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (profile['promotion']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Promotion', profile['promotion']),
+                      if (profile['study_domain']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Domaine d’études', profile['study_domain']),
+                      if (profile['profession']?.toString().trim().isNotEmpty ?? false)
+                        _profileDetail('Profession', profile['profession']),
+                    ],
+                  ),
+                ),
+              const Divider(),
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'Publications',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              if (snapshot.connectionState == ConnectionState.waiting)
+                const Center(child: CircularProgressIndicator()),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(3),
+                gridDelegate:
+                    const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  crossAxisSpacing: 3,
+                  mainAxisSpacing: 3,
+                ),
+                itemCount: posts.length,
+                itemBuilder: (context, index) {
+                  final image = posts[index]['image_url']?.toString();
+
+                  if (image == null || image.isEmpty) {
+                    return Container(
+                      color: const Color(0xFFF1F1F1),
+                      child: const Icon(Icons.notes),
+                    );
+                  }
+
+                  return Image.network(
+                    image,
+                    fit: BoxFit.cover,
+                  );
+                },
+              ),
+            ],
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _profileDetail(String label, dynamic value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: RichText(
+          text: TextSpan(
+            style: const TextStyle(color: black, fontSize: 14),
+            children: [
+              TextSpan(
+                text: '$label : ',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              TextSpan(
+                text: value.toString(),
+                style: const TextStyle(color: grey),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+Future<List<Map<String, dynamic>>> _loadVisibleMemberPosts(String userId) async {
+  final result = await supabase
+      .from('posts')
+      .select()
+      .eq('user_id', userId)
+      .order('created_at', ascending: false);
+  final hiddenIds = await moderatedContentIds('post');
+  return List<Map<String, dynamic>>.from(result)
+      .where((post) => !hiddenIds.contains(post['id'].toString()))
+      .toList();
+}
+
+// ============================================================
+// PROFIL PERSONNEL
+// ============================================================
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  Map<String, dynamic>? profile;
+  List<Map<String, dynamic>> posts = [];
+
+  bool loading = true;
+
+  // Photo de profil : aperçu local + état d'envoi
+  Uint8List? avatarPreview;
+  bool uploadingAvatar = false;
+
+  int _postsRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    ProfileStore.instance.addListener(_onProfilesChanged);
+    PostsSync.instance.revision.addListener(_onPostsChanged);
+    loadProfile();
+  }
+
+  @override
+  void dispose() {
+    ProfileStore.instance.removeListener(_onProfilesChanged);
+    PostsSync.instance.revision.removeListener(_onPostsChanged);
+    super.dispose();
+  }
+
+  // Le cache central a changé (modification, Realtime...) : on l'affiche tout
+  // de suite, sans rechargement manuel.
+  void _onProfilesChanged() {
+    final id = supabase.auth.currentUser?.id;
+
+    if (!mounted || id == null) return;
+
+    final latest = ProfileStore.instance.peek(id);
+
+    if (latest != null && !identical(latest, profile)) {
+      setState(() => profile = latest);
+    }
+  }
+
+  // Publication ajoutée ou supprimée : la grille se met à jour toute seule.
+  void _onPostsChanged() {
+    if (mounted) loadPosts();
+  }
+
+  Future<void> loadPosts() async {
+    final id = supabase.auth.currentUser?.id;
+
+    if (id == null) return;
+
+    final request = ++_postsRequest;
+
+    try {
+      final result = await supabase
+          .from('posts')
+          .select()
+          .eq('user_id', id)
+          .order('created_at', ascending: false);
+      final hiddenIds = await moderatedContentIds('post');
+
+      if (!mounted || request != _postsRequest) return;
+
+      setState(() {
+        posts = List<Map<String, dynamic>>.from(result)
+            .where((post) => !hiddenIds.contains(post['id'].toString()))
+            .toList();
+      });
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> loadProfile() async {
+    final id = supabase.auth.currentUser?.id;
+
+    if (id == null) return;
+
+    try {
+      final data = await ProfileStore.instance.get(id, force: true);
+
+      await loadPosts();
+
+      if (!mounted) return;
+
+      setState(() {
+        profile = data ?? profile;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() => loading = false);
+      showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> editProfile() async {
+    final name = TextEditingController(
+      text: profile?['display_name']?.toString() ?? '',
+    );
+
+    final userName = TextEditingController(
+      text: profile?['username']?.toString() ?? '',
+    );
+
+    final bio = TextEditingController(
+      text: profile?['bio']?.toString() ?? '',
+    );
+    final promotion = TextEditingController(
+      text: profile?['promotion']?.toString() ?? '',
+    );
+    final studyDomain = TextEditingController(
+      text: profile?['study_domain']?.toString() ?? '',
+    );
+    final profession = TextEditingController(
+      text: profile?['profession']?.toString() ?? '',
+    );
+
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Modifier le profil'),
+        content: SingleChildScrollView(
+          child: Column(
+            children: [
+              TextField(
+                controller: name,
+                decoration: const InputDecoration(labelText: 'Nom'),
+              ),
+              TextField(
+                controller: userName,
+                decoration: const InputDecoration(labelText: 'Nom utilisateur'),
+              ),
+              TextField(
+                controller: bio,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Biographie'),
+              ),
+              TextField(
+                controller: promotion,
+                decoration: const InputDecoration(labelText: 'Promotion'),
+              ),
+              TextField(
+                controller: studyDomain,
+                decoration: const InputDecoration(labelText: 'Domaine d’études'),
+              ),
+              TextField(
+                controller: profession,
+                decoration: const InputDecoration(labelText: 'Profession'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Enregistrer'),
+          ),
+        ],
+      ),
+    );
+
+    if (save == true) {
+      try {
+        final updated = await supabase
+            .from('profiles')
+            .update({
+              'display_name': name.text.trim(),
+              'username': userName.text.trim(),
+              'bio': bio.text.trim(),
+              'promotion': promotion.text.trim(),
+              'study_domain': studyDomain.text.trim(),
+              'profession': profession.text.trim(),
+            })
+            .eq('id', supabase.auth.currentUser!.id)
+            .select();
+
+        if (updated.isEmpty) {
+          throw Exception(
+            'Profil introuvable : les modifications n’ont pas été enregistrées.',
+          );
+        }
+
+        // Cache central : toutes les vues de profil reçoivent les nouvelles
+        // informations, y compris les champs d’études et profession.
+        ProfileStore.instance.put(updated.first);
+
+        if (mounted) showNotice(context, 'Profil modifié.');
+      } catch (e) {
+        if (mounted) showNotice(context, errorText(e));
+      }
+    }
+
+    name.dispose();
+    userName.dispose();
+    bio.dispose();
+    promotion.dispose();
+    studyDomain.dispose();
+    profession.dispose();
+  }
+
+  Future<void> changeAvatar() async {
+    if (uploadingAvatar) return;
+
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+
+    try {
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+
+      if (file == null) return;
+
+      final bytes = await file.readAsBytes();
+
+      if (bytes.length > 5 * 1024 * 1024) {
+        throw Exception('Photo limitée à 5 Mo.');
+      }
+
+      if (!mounted) return;
+
+      // Aperçu immédiat + indicateur de chargement
+      setState(() {
+        avatarPreview = bytes;
+        uploadingAvatar = true;
+      });
+
+      // 1) Envoi dans le bucket Storage « avatars »
+      final url = await uploadImage(
+        bucket: 'avatars',
+        bytes: bytes,
+        originalName: file.name,
+        userId: user.id,
+        mimeType: file.mimeType,
+      );
+
+      // 2) Enregistrement de l'URL dans profiles.avatar_url
+      final updated = await supabase
+          .from('profiles')
+          .update({'avatar_url': url})
+          .eq('id', user.id)
+          .select();
+
+      if (updated.isEmpty) {
+        throw Exception(
+          'Profil introuvable : la photo n’a pas pu être enregistrée.',
+        );
+      }
+
+      // 3) Pré-chargement de l'image distante pour éviter un « clignotement »
+      if (mounted) {
+        try {
+          await precacheImage(NetworkImage(url), context);
+        } catch (_) {}
+      }
+
+      if (!mounted) return;
+
+      // 4) Mise à jour immédiate de l'avatar affiché
+      // Cache central : la nouvelle photo apparaît partout immédiatement.
+      ProfileStore.instance.put(updated.first);
+
+      setState(() {
+        profile = ProfileStore.instance.peek(user.id) ?? profile;
+        avatarPreview = null;
+        uploadingAvatar = false;
+      });
+
+      showNotice(context, 'Photo de profil modifiée.');
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        avatarPreview = null;
+        uploadingAvatar = false;
+      });
+
+      showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> logout() async {
     await supabase.auth.signOut();
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Map<String, dynamic>?>(
-      future: loadProfile(),
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final name = displayName(profile);
+
+    return RefreshIndicator(
+      onRefresh: loadProfile,
+      child: ListView(
+      children: [
+        const SizedBox(height: 25),
+        Center(
+          child: GestureDetector(
+            onTap: changeAvatar,
+            child: Stack(
+              children: [
+                UserAvatar(
+                  url: avatarUrl(profile),
+                  size: 100,
+                  fallback: name,
+                  previewBytes: avatarPreview,
+                ),
+                if (uploadingAvatar)
+                  Positioned.fill(
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.black38,
+                      ),
+                      child: const Center(
+                        child: SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                const Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: CircleAvatar(
+                    radius: 16,
+                    backgroundColor: blue,
+                    child: Icon(
+                      Icons.camera_alt,
+                      size: 16,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: Text(
+            name,
+            style: const TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        Center(
+          child: Text(
+            '@${username(profile)}',
+            style: const TextStyle(color: grey),
+          ),
+        ),
+        if (profile?['bio'] != null)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              profile!['bio'].toString(),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 25),
+          child: OutlinedButton(
+            onPressed: editProfile,
+            child: const Text('Modifier le profil'),
+          ),
+        ),
+        const Divider(height: 30),
+        const Padding(
+          padding: EdgeInsets.all(12),
+          child: Text(
+            'Mes publications',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(3),
+          gridDelegate:
+              const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            crossAxisSpacing: 3,
+            mainAxisSpacing: 3,
+          ),
+          itemCount: posts.length,
+          itemBuilder: (context, index) {
+            final image = posts[index]['image_url']?.toString();
+
+            if (image == null || image.isEmpty) {
+              return Container(
+                color: const Color(0xFFF1F1F1),
+                child: const Icon(Icons.notes),
+              );
+            }
+
+            return Image.network(image, fit: BoxFit.cover);
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.all(20),
+          child: OutlinedButton.icon(
+            onPressed: logout,
+            icon: const Icon(Icons.logout),
+            label: const Text('Se déconnecter'),
+          ),
+        ),
+        // ---------- AJOUT : signature ----------
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
+          child: Column(
+            children: [
+              Text(
+                'HELINK © 2026',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: grey,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              SizedBox(height: 4),
+              Text(
+                'Idée & CEO : Mettelus Luderson',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: grey),
+              ),
+              SizedBox(height: 2),
+              Text(
+                'Développement : Fawenbert Régis',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: grey),
+              ),
+            ],
+          ),
+        ),
+        // ---------- FIN AJOUT ----------
+      ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// MESSAGERIE
+// ============================================================
+
+class InboxPage extends StatefulWidget {
+  const InboxPage({super.key});
+
+  @override
+  State<InboxPage> createState() => _InboxPageState();
+}
+
+class _InboxPageState extends State<InboxPage> {
+  List<Map<String, dynamic>> conversations = [];
+  bool loading = true;
+  RealtimeChannel? _channel;
+  Timer? _refreshDebounce;
+  bool _refreshing = false;
+  bool _refreshRequested = false;
+  final Map<String, DateTime> _messageActivity = {};
+  final Map<String, String> _messagePreview = {};
+
+  @override
+  void initState() {
+    super.initState();
+    loadConversations();
+    final channel = supabase.channel(
+      'helink-inbox-${supabase.auth.currentUser!.id}',
+    );
+    _channel = channel;
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'conversations',
+          callback: _onInboxChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          callback: _onInboxChange,
+        )
+        .subscribe((status, error) {
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        _scheduleConversationRefresh();
+      }
+    });
+  }
+
+  void _onInboxChange(PostgresChangePayload payload) {
+    if (payload.table == 'messages' &&
+        payload.eventType == PostgresChangeEvent.insert) {
+      final row = payload.newRecord;
+      final conversationId = row['conversation_id']?.toString();
+      final createdAt = DateTime.tryParse(row['created_at']?.toString() ?? '');
+      if (conversationId != null && createdAt != null) {
+        final previous = _messageActivity[conversationId];
+        if (previous == null || createdAt.isAfter(previous)) {
+          _messageActivity[conversationId] = createdAt;
+          _messagePreview[conversationId] = row['content']?.toString() ?? '';
+        }
+      }
+    }
+    _scheduleConversationRefresh();
+  }
+
+  void _scheduleConversationRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(
+      const Duration(milliseconds: 250),
+      loadConversations,
+    );
+  }
+
+  Future<void> loadConversations() async {
+    if (_refreshing) {
+      _refreshRequested = true;
+      return;
+    }
+    _refreshing = true;
+    try {
+      final userId = supabase.auth.currentUser!.id;
+
+      final result = await supabase
+          .from('conversations')
+          .select()
+          .or('user1_id.eq.$userId,user2_id.eq.$userId')
+          .order('updated_at', ascending: false);
+
+      final list = List<Map<String, dynamic>>.from(result);
+      final blockedIds = await myBlockedMemberIds();
+      list.removeWhere((conversation) {
+        final otherId = conversation['user1_id'] == userId
+            ? conversation['user2_id']
+            : conversation['user1_id'];
+        return blockedIds.contains(otherId.toString());
+      });
+
+      list.sort((a, b) {
+        DateTime activity(Map<String, dynamic> row) {
+          final serverTime = DateTime.tryParse(
+                row['updated_at']?.toString() ?? '',
+              ) ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final eventTime = _messageActivity[row['id'].toString()];
+          return eventTime != null && eventTime.isAfter(serverTime)
+              ? eventTime
+              : serverTime;
+        }
+
+        return activity(b).compareTo(activity(a));
+      });
+
+      for (final conversation in list) {
+        final otherId = conversation['user1_id'] == userId
+            ? conversation['user2_id']
+            : conversation['user1_id'];
+
+        conversation['other_id'] = otherId.toString();
+      }
+
+      // Tous les interlocuteurs en une seule requête.
+      await ProfileStore.instance.prefetch(list.map((c) => c['other_id']));
+
+      if (!mounted) return;
+
+      setState(() {
+        conversations = list;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() => loading = false);
+      showNotice(context, errorText(e));
+    } finally {
+      _refreshing = false;
+      if (_refreshRequested && mounted) {
+        _refreshRequested = false;
+        scheduleMicrotask(loadConversations);
+      }
+    }
+  }
+
+  Future<void> startConversation(Map<String, dynamic> profile) async {
+    final currentId = supabase.auth.currentUser!.id;
+    final otherId = profile['id'].toString();
+
+    if (currentId == otherId) return;
+
+    try {
+      final existing = await supabase
+          .from('conversations')
+          .select()
+          .or(
+            'and(user1_id.eq.$currentId,user2_id.eq.$otherId),'
+            'and(user1_id.eq.$otherId,user2_id.eq.$currentId)',
+          )
+          .maybeSingle();
+
+      Map<String, dynamic> conversation;
+
+      if (existing != null) {
+        conversation = existing;
+      } else {
+        final first = currentId.compareTo(otherId) < 0
+            ? currentId
+            : otherId;
+
+        final second = currentId.compareTo(otherId) < 0
+            ? otherId
+            : currentId;
+
+        conversation = await supabase
+            .from('conversations')
+            .insert({
+              'user1_id': first,
+              'user2_id': second,
+            })
+            .select()
+            .single();
+      }
+
+      if (!mounted) return;
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatPage(
+            conversation: conversation,
+            otherProfile: profile,
+          ),
+        ),
+      ).then((_) => loadConversations());
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> findMember() async {
+    final selected = await showSearch<Map<String, dynamic>?>(
+      context: context,
+      delegate: MemberSearchDelegate(),
+    );
+
+    if (selected != null) {
+      await startConversation(selected);
+    }
+  }
+
+  @override
+  void dispose() {
+    _refreshDebounce?.cancel();
+    final channel = _channel;
+    if (channel != null) unawaited(supabase.removeChannel(channel));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Messages'),
+        actions: [
+          IconButton(
+            onPressed: findMember,
+            icon: const Icon(Icons.edit_square),
+          ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : conversations.isEmpty
+              ? const EmptyPanel(
+                  icon: Icons.send_outlined,
+                  title: 'Aucun message',
+                  message: 'Commence une conversation avec un membre.',
+                )
+              : RefreshIndicator(
+                  onRefresh: loadConversations,
+                  child: ListView(
+                    children: conversations.map((conversation) {
+                      return ProfileBuilder(
+                        userId: conversation['other_id'].toString(),
+                        builder: (context, profile) {
+                          return ListTile(
+                            leading: UserAvatar(
+                              url: avatarUrl(profile),
+                              fallback: displayName(profile),
+                            ),
+                            title: Text(displayName(profile)),
+                            subtitle: Text(
+                              _messagePreview[conversation['id'].toString()] ??
+                                  '@${username(profile)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => ChatPage(
+                                    conversation: conversation,
+                                    otherProfile: profile ??
+                                        {'id': conversation['other_id']},
+                                  ),
+                                ),
+                              ).then((_) => loadConversations());
+                            },
+                          );
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+    );
+  }
+}
+
+// ============================================================
+// RECHERCHE DE MEMBRES POUR MESSAGERIE
+// ============================================================
+
+class MemberSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
+  @override
+  String get searchFieldLabel => 'Rechercher un membre';
+
+  @override
+  List<Widget> buildActions(BuildContext context) {
+    return [
+      IconButton(
+        onPressed: () => query = '',
+        icon: const Icon(Icons.clear),
+      ),
+    ];
+  }
+
+  @override
+  Widget buildLeading(BuildContext context) {
+    return IconButton(
+      onPressed: () => close(context, null),
+      icon: const Icon(Icons.arrow_back),
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> searchMembers() async {
+    if (query.trim().isEmpty) return [];
+
+    final result = await supabase
+        .from('profiles')
+        .select()
+        .or(
+          'display_name.ilike.%$query%,username.ilike.%$query%',
+        )
+        .neq('id', supabase.auth.currentUser!.id)
+        .limit(20);
+
+    final list = List<Map<String, dynamic>>.from(result);
+
+    // Les profils trouvés alimentent le cache central.
+    for (final row in list) {
+      ProfileStore.instance.put(row);
+    }
+
+    return list;
+  }
+
+  @override
+  Widget buildResults(BuildContext context) {
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: searchMembers(),
       builder: (context, snapshot) {
-        final profile = snapshot.data;
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
 
         return ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const CircleAvatar(
-              radius: 45,
-              child: Icon(
-                Icons.person,
-                size: 50,
+          children: snapshot.data!.map((profile) {
+            return ListTile(
+              leading: UserAvatar(
+                url: avatarUrl(profile),
+                fallback: displayName(profile),
               ),
-            ),
-            const SizedBox(height: 15),
-            Center(
-              child: Text(
-                profile?['display_name']?.toString() ??
-                    supabase.auth.currentUser?.email ??
-                    'Mon profil',
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: primaryColor,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Center(
-              child: Text(
-                profile?['bio']?.toString() ?? '',
-              ),
-            ),
-            const SizedBox(height: 30),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.email_outlined),
-                title: Text(
-                  supabase.auth.currentUser?.email ?? '',
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () => logout(context),
-              icon: const Icon(Icons.logout),
-              label: const Text('Se déconnecter'),
-              style: FilledButton.styleFrom(
-                backgroundColor: secondaryColor,
-              ),
-            ),
-          ],
+              title: Text(displayName(profile)),
+              subtitle: Text('@${username(profile)}'),
+              onTap: () => close(context, profile),
+            );
+          }).toList(),
         );
       },
+    );
+  }
+
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    return buildResults(context);
+  }
+}
+
+// ============================================================
+// DISCUSSION PRIVÉE
+// ============================================================
+
+class ChatPage extends StatefulWidget {
+  final Map<String, dynamic> conversation;
+  final Map<String, dynamic> otherProfile;
+
+  const ChatPage({
+    super.key,
+    required this.conversation,
+    required this.otherProfile,
+  });
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final controller = TextEditingController();
+
+  final Map<String, Map<String, dynamic>> _messagesById = {};
+  List<Map<String, dynamic>> messages = [];
+  bool loading = true;
+  bool sending = false;
+  bool _loadingMessages = false;
+  bool _reloadAfterFetch = false;
+  RealtimeChannel? _channel;
+  Timer? _reconcileDebounce;
+
+  String get conversationId =>
+      widget.conversation['id'].toString();
+
+  @override
+  void initState() {
+    super.initState();
+
+    loadMessages();
+    final channel = supabase.channel(
+      'helink-chat-$conversationId-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    _channel = channel;
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'messages',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'conversation_id',
+            value: conversationId,
+          ),
+          callback: (payload) {
+            _mergeMessage(payload.newRecord);
+            _reconcileDebounce?.cancel();
+            _reconcileDebounce = Timer(
+              const Duration(milliseconds: 300),
+              () => loadMessages(silent: true),
+            );
+          },
+        )
+        .subscribe((status, error) {
+      // A fresh snapshot closes the gap after Realtime reconnects.
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        loadMessages(silent: true);
+      }
+    });
+  }
+
+  void _mergeMessage(Map<String, dynamic> row) {
+    final id = row['id']?.toString();
+    if (id == null || id.isEmpty) return;
+    _messagesById[id] = {...?_messagesById[id], ...row};
+    _publishMessages();
+  }
+
+  void _publishMessages() {
+    final updated = _messagesById.values.toList()
+      ..sort((a, b) => (DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0))
+          .compareTo(DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+              DateTime.fromMillisecondsSinceEpoch(0)));
+    if (!mounted) return;
+    setState(() {
+      messages = updated;
+      loading = false;
+    });
+  }
+
+  Future<void> loadMessages({bool silent = false}) async {
+    if (_loadingMessages) {
+      _reloadAfterFetch = true;
+      return;
+    }
+    _loadingMessages = true;
+    try {
+      final result = await supabase
+          .from('messages')
+          .select()
+          .eq('conversation_id', conversationId)
+          .order('created_at');
+
+      if (!mounted) return;
+
+      for (final row in List<Map<String, dynamic>>.from(result)) {
+        final id = row['id']?.toString();
+        if (id != null) _messagesById[id] = {...?_messagesById[id], ...row};
+      }
+      _publishMessages();
+    } catch (e) {
+      if (!mounted) return;
+
+      if (!silent) {
+        setState(() => loading = false);
+        showNotice(context, errorText(e));
+      }
+    } finally {
+      _loadingMessages = false;
+      if (_reloadAfterFetch && mounted) {
+        _reloadAfterFetch = false;
+        scheduleMicrotask(() => loadMessages(silent: true));
+      }
+    }
+  }
+
+  Future<void> sendMessage() async {
+    final content = controller.text.trim();
+
+    if (content.isEmpty || sending) return;
+
+    final user = supabase.auth.currentUser!;
+
+    setState(() => sending = true);
+
+    try {
+      await supabase.from('messages').insert({
+        'conversation_id': conversationId,
+        'sender_id': user.id,
+        'content': content,
+      });
+
+      controller.clear();
+      await loadMessages(silent: true);
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _reconcileDebounce?.cancel();
+    final channel = _channel;
+    if (channel != null) unawaited(supabase.removeChannel(channel));
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentId = supabase.auth.currentUser!.id;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: ProfileBuilder(
+          userId: widget.otherProfile['id']?.toString() ?? '',
+          initial: widget.otherProfile,
+          builder: (context, profile) => Row(
+            children: [
+              UserAvatar(
+                url: avatarUrl(profile),
+                fallback: displayName(profile),
+                size: 36,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  displayName(profile),
+                  style: const TextStyle(fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.builder(
+                    reverse: true,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: messages.length,
+                    itemBuilder: (context, index) {
+                      final message =
+                          messages[messages.length - 1 - index];
+
+                      final mine = message['sender_id'] == currentId;
+
+                      return Align(
+                        alignment: mine
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          constraints: BoxConstraints(
+                            maxWidth:
+                                MediaQuery.of(context).size.width * .75,
+                          ),
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? const Color(0xFFE4F1FF)
+                                : const Color(0xFFF1F1F1),
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                          child: Text(message['content'].toString()),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controller,
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: InputDecoration(
+                        hintText: 'Écrire un message...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(25),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: sending ? null : sendMessage,
+                    icon: const Icon(Icons.send, color: blue),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// NOTIFICATIONS
+// ============================================================
+
+class NotificationsPage extends StatefulWidget {
+  const NotificationsPage({super.key});
+
+  @override
+  State<NotificationsPage> createState() => _NotificationsPageState();
+}
+
+class _NotificationsPageState extends State<NotificationsPage> {
+  List<Map<String, dynamic>> notifications = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    loadNotifications();
+  }
+
+  Future<void> loadNotifications() async {
+    try {
+      final user = supabase.auth.currentUser!;
+
+      final result = await supabase
+          .from('notifications')
+          .select()
+          .eq('recipient_id', user.id)
+          .order('created_at', ascending: false);
+
+      final list = List<Map<String, dynamic>>.from(result);
+
+      await ProfileStore.instance.prefetch(list.map((n) => n['actor_id']));
+
+      if (!mounted) return;
+
+      setState(() {
+        notifications = list;
+        loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() => loading = false);
+      showNotice(context, errorText(e));
+    }
+  }
+
+  Future<void> markAsRead(Map<String, dynamic> notification) async {
+    if (notification['read_at'] != null) return;
+
+    try {
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      await supabase
+          .from('notifications')
+          .update({'read_at': now})
+          .eq('id', notification['id'])
+          .eq('recipient_id', supabase.auth.currentUser!.id);
+
+      await loadNotifications();
+    } catch (e) {
+      if (mounted) showNotice(context, errorText(e));
+    }
+  }
+
+  String notificationText(Map<String, dynamic> notification) {
+    switch (notification['type']) {
+      case 'like':
+        return 'a aimé votre publication.';
+      case 'comment':
+        return 'a commenté votre publication.';
+      default:
+        return 'vous a envoyé une notification.';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notifications')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : notifications.isEmpty
+              ? const EmptyPanel(
+                  icon: Icons.notifications_none,
+                  title: 'Aucune notification',
+                  message: 'Tes notifications apparaîtront ici.',
+                )
+              : RefreshIndicator(
+                  onRefresh: loadNotifications,
+                  child: ListView(
+                    children: notifications.map((notification) {
+                      final unread = notification['read_at'] == null;
+
+                      return ProfileBuilder(
+                        userId: notification['actor_id']?.toString() ?? '',
+                        builder: (context, profile) => ListTile(
+                          tileColor: unread
+                              ? const Color(0xFFF0F7FF)
+                              : background,
+                          leading: UserAvatar(
+                            url: avatarUrl(profile),
+                            fallback: displayName(profile),
+                          ),
+                          title: Text(
+                            '${displayName(profile)} ${notificationText(notification)}',
+                          ),
+                          trailing: unread
+                              ? const Icon(
+                                  Icons.circle,
+                                  color: blue,
+                                  size: 10,
+                                )
+                              : null,
+                          onTap: () => markAsRead(notification),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+    );
+  }
+}
+
+// ============================================================
+// ÉCRAN VIDE
+// ============================================================
+
+class EmptyPanel extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+
+  const EmptyPanel({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(35),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 55, color: grey),
+          const SizedBox(height: 15),
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: grey),
+          ),
+        ],
+      ),
     );
   }
 }
