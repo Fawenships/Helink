@@ -1117,7 +1117,7 @@ class _StoriesStripState extends State<StoriesStrip> {
         children: [
           GestureDetector(
             onTap: createStory,
-            child: const Padding(
+            child: Padding(
               padding: EdgeInsets.symmetric(horizontal: 8),
               child: Column(
                 children: [
