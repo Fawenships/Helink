@@ -1117,8 +1117,8 @@ class _StoriesStripState extends State<StoriesStrip> {
         children: [
           GestureDetector(
             onTap: createStory,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Column(
                 children: [
                   CircleAvatar(
@@ -2262,8 +2262,8 @@ class _ExplorePageState extends State<ExplorePage> {
                         promotionController.text.trim().isNotEmpty ||
                         studyDomainController.text.trim().isNotEmpty ||
                         professionController.text.trim().isNotEmpty))
-                  const Padding(
-                    padding: EdgeInsets.all(32),
+                  Padding(
+                    padding: const EdgeInsets.all(32),
                     child: EmptyPanel(
                       icon: Icons.search_off,
                       title: context.helinkText('no_members_found'),
