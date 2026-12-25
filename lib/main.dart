@@ -862,7 +862,6 @@ class _MainShellState extends State<MainShell> {
 
   final pages = const [
     FeedPage(),
-    ExplorePage(),
     CreatePostPage(),
     InboxPage(),
     ProfilePage(),
@@ -880,6 +879,19 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: context.helinkText('search'),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => Scaffold(
+                  appBar: AppBar(title: Text(context.helinkText('search'))),
+                  body: const ExplorePage(),
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.search),
+          ),
           IconButton(
             tooltip: context.helinkText('community_short'),
             onPressed: () => Navigator.push(
@@ -915,10 +927,6 @@ class _MainShellState extends State<MainShell> {
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
             label: context.helinkText('home'),
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.search),
-            label: context.helinkText('search'),
           ),
           NavigationDestination(
             icon: Icon(Icons.add_box_outlined),

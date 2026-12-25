@@ -510,6 +510,7 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
   List<Map<String, dynamic>> _messages = [];
   List<Map<String, dynamic>> _members = [];
   List<Map<String, dynamic>> _joinRequests = [];
+  Map<String, Map<String, dynamic>> _profiles = {};
   String? _myRole;
   bool _loading = true;
   bool _sending = false;
@@ -536,7 +537,7 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
   Future<void> _load() async {
     try {
       final values = await Future.wait([
-        Supabase.instance.client.from('group_messages').select().eq('group_id', _groupId).order('created_at').limit(200),
+        Supabase.instance.client.from('group_messages').select().eq('group_id', _groupId).order('created_at', ascending: false).limit(200),
         Supabase.instance.client.from('group_members').select().eq('group_id', _groupId).order('joined_at').limit(200),
       ]);
       final members = List<Map<String, dynamic>>.from(values[1]);
@@ -554,8 +555,13 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
         final id = row['id']?.toString();
         if (id != null) _byId[id] = row;
       }
+      final profiles = await _profilesFor([
+        ...members.map((m) => m['user_id'].toString()),
+        ...requests.map((r) => r['requester_id'].toString()),
+      ]);
       if (!mounted) return;
       setState(() {
+        _profiles = profiles;
         _messages = _byId.values.toList()..sort((a, b) => a['created_at'].toString().compareTo(b['created_at'].toString()));
         _members = members;
         _myRole = role;
@@ -638,13 +644,13 @@ class _GroupDetailPageState extends State<GroupDetailPage> {
         body: Column(children: [
           ExpansionTile(
             title: Text('${_members.length} membres'),
-            children: _members.map((m) => ListTile(title: Text(_shortId(m['user_id'])))).toList(),
+            children: _members.map((m) => ListTile(title: Text(_memberName(_profiles[m['user_id'].toString()])))).toList(),
           ),
           if (_joinRequests.isNotEmpty)
             ExpansionTile(
               title: Text('${context.helinkText('request_access')} (${_joinRequests.length})'),
               children: _joinRequests.map((request) => ListTile(
-                title: Text(_shortId(request['requester_id'])),
+                title: Text(_memberName(_profiles[request['requester_id'].toString()])),
                 trailing: Wrap(children: [
                   IconButton(tooltip: context.helinkText('accept'), onPressed: () => _respondToJoinRequest(request, 'accepted'), icon: const Icon(Icons.check, color: _communityBlue)),
                   IconButton(tooltip: context.helinkText('decline'), onPressed: () => _respondToJoinRequest(request, 'declined'), icon: const Icon(Icons.close)),
@@ -762,6 +768,7 @@ class TestimonialDetailPage extends StatefulWidget {
 class _TestimonialDetailPageState extends State<TestimonialDetailPage> {
   final _comment = TextEditingController();
   List<Map<String, dynamic>> _comments = [];
+  Map<String, Map<String, dynamic>> _profiles = {};
   bool _liked = false;
   bool _loading = true;
   String get _id => widget.testimonial['id'].toString();
@@ -774,7 +781,9 @@ class _TestimonialDetailPageState extends State<TestimonialDetailPage> {
         Supabase.instance.client.from('testimonial_comments').select().eq('testimonial_id', _id).order('created_at'),
         Supabase.instance.client.from('testimonial_reactions').select('user_id').eq('testimonial_id', _id).eq('user_id', _communityRepo.userId).maybeSingle(),
       ]);
-      if (mounted) setState(() { _comments = List<Map<String, dynamic>>.from(values[0] as Iterable); _liked = values[1] != null; _loading = false; });
+      final comments = List<Map<String, dynamic>>.from(values[0] as Iterable);
+      final profiles = await _profilesFor(comments.map((c) => c['author_id'].toString()));
+      if (mounted) setState(() { _comments = comments; _profiles = profiles; _liked = values[1] != null; _loading = false; });
     } catch (e) { if (mounted) { setState(() => _loading = false); _notice(context, e); } }
   }
   Future<void> _send() async {
@@ -812,7 +821,7 @@ class _TestimonialDetailPageState extends State<TestimonialDetailPage> {
             ],
             _section(context.helinkText('comments')),
             if (_comments.isEmpty) Text(context.helinkText('empty')),
-            ..._comments.map((c) => ListTile(dense: true, title: Text(_shortId(c['author_id'])), subtitle: Text(c['content'].toString()))),
+            ..._comments.map((c) => ListTile(dense: true, title: Text(_memberName(_profiles[c['author_id'].toString()])), subtitle: Text(c['content'].toString()))),
           ])),
           SafeArea(child: Padding(padding: const EdgeInsets.all(10), child: Row(children: [Expanded(child: TextField(controller: _comment, decoration: InputDecoration(border: const OutlineInputBorder(), hintText: context.helinkText('comment')))), IconButton(onPressed: _send, tooltip: context.helinkText('send_request'), icon: const Icon(Icons.send, color: _communityBlue))]))),
         ]),
