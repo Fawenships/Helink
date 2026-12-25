@@ -7,6 +7,8 @@ void main() {
   testWidgets('HELINK affiche son écran de démarrage',
       (WidgetTester tester) async {
     await tester.pumpWidget(const HelinkApp());
+    // Laisse le temps de charger les traductions.
+    await tester.pump();
 
     expect(find.text('HELINK'), findsOneWidget);
 
@@ -18,7 +20,7 @@ void main() {
   test('les textes de connexion sont traduits', () {
     for (final locale in HelinkStrings.supportedLocales) {
       final strings = HelinkStrings(locale);
-      for (final key in ['sign_in', 'sign_up', 'likes', 'delete']) {
+      for (final key in ['sign_in', 'sign_up', 'delete', 'share']) {
         expect(strings.text(key), isNot(key));
       }
     }
