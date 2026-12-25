@@ -293,6 +293,23 @@ as $$
   ), false)
 $$;
 
+-- Non-members only get the name and description of private groups.
+create or replace function public.helink_discoverable_private_groups()
+returns table (id uuid, name text, description text, is_private boolean)
+language sql stable security definer
+set search_path = ''
+as $$
+  select g.id, g.name, g.description, g.is_private
+  from public.community_groups g
+  where auth.uid() is not null and g.is_private and g.archived_at is null
+    and not public.helink_content_is_hidden('group', g.id)
+    and not public.helink_is_blocked(g.creator_id, auth.uid())
+    and not exists (select 1 from public.group_members gm
+      where gm.group_id = g.id and gm.user_id = auth.uid())
+  order by g.created_at desc
+  limit 100
+$$;
+
 create or replace function public.helink_hidden_content_ids(p_type text)
 returns setof uuid
 language sql stable security definer
@@ -792,7 +809,7 @@ create policy group_join_requests_participant_read on public.group_join_requests
   using (requester_id = auth.uid() or public.helink_group_role(group_id) in ('creator', 'admin') or public.helink_is_admin());
 create policy group_join_requests_self_create on public.group_join_requests for insert to authenticated
   with check (requester_id = auth.uid() and status = 'pending' and exists (
-    select 1 from public.community_groups g where g.id = group_id and g.is_private and g.archived_at is null
+    select 1 from public.helink_discoverable_private_groups() g where g.id = group_id
   ));
 create policy group_join_requests_managers_update on public.group_join_requests for update to authenticated
   using (status = 'pending' and (public.helink_group_role(group_id) in ('creator', 'admin') or public.helink_is_admin()))
@@ -810,9 +827,9 @@ create policy group_messages_delete_own_or_admin on public.group_messages for de
   using (sender_id = auth.uid() or public.helink_group_role(group_id) in ('creator', 'admin') or public.helink_is_admin());
 
 create policy testimonials_read_published on public.alumni_testimonials for select to authenticated
-  using ((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
+  using (((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
     or author_id = auth.uid() or public.helink_is_admin())
-    and (public.helink_is_admin() or not public.helink_content_is_hidden('testimonial', id));
+    and (public.helink_is_admin() or not public.helink_content_is_hidden('testimonial', id)));
 create policy testimonials_create_self on public.alumni_testimonials for insert to authenticated
   with check (author_id = auth.uid());
 create policy testimonials_update_own_or_admin on public.alumni_testimonials for update to authenticated
@@ -856,9 +873,9 @@ create policy mentorship_requests_update_participant on public.mentorship_reques
   with check (mentor_id = auth.uid() or mentee_id = auth.uid());
 
 create policy opportunities_read_published on public.opportunities for select to authenticated
-  using ((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
+  using (((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
     or author_id = auth.uid() or public.helink_is_admin())
-    and (public.helink_is_admin() or not public.helink_content_is_hidden('opportunity', id));
+    and (public.helink_is_admin() or not public.helink_content_is_hidden('opportunity', id)));
 create policy opportunities_create_self on public.opportunities for insert to authenticated
   with check (author_id = auth.uid() and status in ('draft', 'published'));
 create policy opportunities_update_own_or_admin on public.opportunities for update to authenticated
@@ -868,9 +885,9 @@ create policy opportunities_delete_own_or_admin on public.opportunities for dele
   using (author_id = auth.uid() or public.helink_is_admin());
 
 create policy events_read_published on public.community_events for select to authenticated
-  using ((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
+  using (((status = 'published' and not public.helink_is_blocked(author_id, auth.uid()))
     or author_id = auth.uid() or public.helink_is_admin())
-    and (public.helink_is_admin() or not public.helink_content_is_hidden('event', id));
+    and (public.helink_is_admin() or not public.helink_content_is_hidden('event', id)));
 create policy events_create_community on public.community_events for insert to authenticated
   with check (author_id = auth.uid() and status in ('draft', 'published'));
 create policy events_update_own_or_admin on public.community_events for update to authenticated
@@ -899,6 +916,8 @@ create policy admin_audit_read_admin on public.admin_audit_log for select to aut
 
 -- SECURITY DEFINER helpers are not callable by anonymous/public roles. Policies
 -- and authenticated app calls retain only the helper access they need.
+revoke all on function public.helink_discoverable_private_groups() from public, anon;
+grant execute on function public.helink_discoverable_private_groups() to authenticated;
 revoke all on function public.helink_is_admin() from public, anon;
 revoke all on function public.helink_group_role(uuid) from public, anon;
 revoke all on function public.helink_is_blocked(uuid, uuid) from public, anon;
@@ -935,6 +954,30 @@ grant select, insert on public.moderation_actions to authenticated;
 grant select on public.platform_notifications to authenticated;
 grant update (read_at) on public.platform_notifications to authenticated;
 grant select on public.admin_audit_log to authenticated;
+
+-- Hidden posts and comments are also filtered by the database. A restrictive
+-- policy can only narrow the existing read policies.
+do $$
+declare
+  item record;
+begin
+  for item in select * from (values ('posts', 'post'), ('comments', 'comment')) as v(table_name, kind)
+  loop
+    if exists (
+      select 1 from pg_class c join pg_attribute a on a.attrelid = c.oid
+      where c.oid = to_regclass('public.' || item.table_name) and c.relrowsecurity
+        and a.attname = 'id' and a.atttypid = 'uuid'::regtype
+    ) then
+      execute format(
+        'create policy helink_hide_moderated on public.%I as restrictive for select to authenticated
+           using (public.helink_is_admin() or not public.helink_content_is_hidden(%L, id))',
+        item.table_name, item.kind);
+    else
+      raise warning 'Moderation filter not applied to public.% (check RLS and uuid id)', item.table_name;
+    end if;
+  end loop;
+end
+$$;
 
 -- Keep Realtime limited to the existing social tables and the new tables
 -- that drive live community screens. This does not change RLS policies.

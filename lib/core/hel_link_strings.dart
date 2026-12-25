@@ -151,12 +151,56 @@ class HelinkStrings {
     'remove_reaction': {'fr': 'Retirer la réaction', 'ht': 'Retire reyaksyon an', 'en': 'Remove reaction'},
     'ask': {'fr': 'Demander', 'ht': 'Mande', 'en': 'Request'},
     'starts_at': {'fr': 'Date et heure de début', 'ht': 'Dat ak lè kòmansman', 'en': 'Start date and time'},
+    'add_text_or_photo': {'fr': 'Ajoute un texte ou une photo.', 'ht': 'Ajoute yon tèks oswa yon foto.', 'en': 'Add some text or a photo.'},
+    'already_member': {'fr': 'Déjà membre ? Se connecter', 'ht': 'Ou deja manm? Konekte', 'en': 'Already a member? Sign in'},
+    'community_short': {'fr': 'Communauté', 'ht': 'Kominote', 'en': 'Community'},
+    'delete': {'fr': 'Supprimer', 'ht': 'Efase', 'en': 'Delete'},
+    'delete_post_title': {'fr': 'Supprimer la publication ?', 'ht': 'Efase piblikasyon an?', 'en': 'Delete this post?'},
+    'edit_post': {'fr': 'Modifier la publication', 'ht': 'Modifye piblikasyon an', 'en': 'Edit post'},
+    'image_too_large': {'fr': 'Image trop volumineuse.', 'ht': 'Imaj la twò lou.', 'en': 'Image is too large.'},
+    'likes': {'fr': 'j’aime', 'ht': 'renmen', 'en': 'likes'},
+    'load_more_members': {'fr': 'Charger plus de membres', 'ht': 'Chaje plis manm', 'en': 'Load more members'},
+    'member_search_hint': {'fr': 'Rechercher un membre', 'ht': 'Chèche yon manm', 'en': 'Search members'},
+    'name': {'fr': 'Nom', 'ht': 'Non', 'en': 'Name'},
+    'no_members_found': {'fr': 'Aucun membre trouvé', 'ht': 'Nou pa jwenn okenn manm', 'en': 'No members found'},
+    'notification_comment': {'fr': 'a commenté votre publication', 'ht': 'fè yon kòmantè sou piblikasyon ou', 'en': 'commented on your post'},
+    'notification_generic': {'fr': 'a interagi avec vous', 'ht': 'fè yon aksyon ki konsène ou', 'en': 'interacted with you'},
+    'notification_like': {'fr': 'a aimé votre publication', 'ht': 'renmen piblikasyon ou', 'en': 'liked your post'},
+    'post': {'fr': 'Publier', 'ht': 'Pibliye', 'en': 'Post'},
+    'post_deleted': {'fr': 'Publication supprimée.', 'ht': 'Piblikasyon an efase.', 'en': 'Post deleted.'},
+    'post_shared': {'fr': 'Publication partagée.', 'ht': 'Piblikasyon an pataje.', 'en': 'Post shared.'},
+    'post_updated': {'fr': 'Publication modifiée.', 'ht': 'Piblikasyon an modifye.', 'en': 'Post updated.'},
+    'share': {'fr': 'Partager', 'ht': 'Pataje', 'en': 'Share'},
+    'sign_in': {'fr': 'Se connecter', 'ht': 'Konekte', 'en': 'Sign in'},
+    'sign_up': {'fr': 'Créer un compte', 'ht': 'Kreye yon kont', 'en': 'Create an account'},
+    'signup_success': {'fr': 'Compte créé. Vérifiez votre e-mail.', 'ht': 'Kont lan kreye. Tcheke imèl ou.', 'en': 'Account created. Check your email.'},
+    'try_other_filters': {'fr': 'Essayez d’autres filtres.', 'ht': 'Eseye lòt filtè.', 'en': 'Try other filters.'},
+    'unsupported_image': {'fr': 'Format d’image non accepté.', 'ht': 'Fòma imaj sa a pa aksepte.', 'en': 'Unsupported image format.'},
   };
 
   String text(String key) {
     final language = locale.languageCode;
     return _labels[key]?[language] ?? _labels[key]?['fr'] ?? key;
   }
+}
+
+/// Flutter ne fournit pas les textes système en créole : on utilise le français.
+class CreoleFallbackDelegate<T> extends LocalizationsDelegate<T> {
+  const CreoleFallbackDelegate(this.base);
+
+  final LocalizationsDelegate<T> base;
+
+  @override
+  Type get type => T;
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'ht';
+
+  @override
+  Future<T> load(Locale locale) => base.load(const Locale('fr'));
+
+  @override
+  bool shouldReload(CreoleFallbackDelegate<T> old) => false;
 }
 
 class _HelinkStringsDelegate extends LocalizationsDelegate<HelinkStrings> {

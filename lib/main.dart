@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/cupertino.dart' show CupertinoLocalizations;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
@@ -47,6 +48,15 @@ class HelinkApp extends StatelessWidget {
         supportedLocales: HelinkStrings.supportedLocales,
         localizationsDelegates: const [
           HelinkStrings.delegate,
+          CreoleFallbackDelegate<MaterialLocalizations>(
+            GlobalMaterialLocalizations.delegate,
+          ),
+          CreoleFallbackDelegate<WidgetsLocalizations>(
+            GlobalWidgetsLocalizations.delegate,
+          ),
+          CreoleFallbackDelegate<CupertinoLocalizations>(
+            GlobalCupertinoLocalizations.delegate,
+          ),
           GlobalMaterialLocalizations.delegate,
           GlobalWidgetsLocalizations.delegate,
           GlobalCupertinoLocalizations.delegate,
@@ -3243,16 +3253,28 @@ class MemberSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
   Future<List<Map<String, dynamic>>> searchMembers() async {
     if (query.trim().isEmpty) return [];
 
+    final escaped = query
+        .trim()
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final pattern =
+        '"${'%$escaped%'.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+
     final result = await supabase
         .from('profiles')
         .select()
-        .or(
-          'display_name.ilike.%$query%,username.ilike.%$query%',
-        )
+        .or('display_name.ilike.$pattern,username.ilike.$pattern')
         .neq('id', supabase.auth.currentUser!.id)
         .limit(20);
 
-    final list = List<Map<String, dynamic>>.from(result);
+    final hiddenIds = await moderatedContentIds('profile');
+    final blockedIds = await myBlockedMemberIds();
+    final list = List<Map<String, dynamic>>.from(result)
+        .where((row) =>
+            !hiddenIds.contains(row['id'].toString()) &&
+            !blockedIds.contains(row['id'].toString()))
+        .toList();
 
     // Les profils trouvés alimentent le cache central.
     for (final row in list) {

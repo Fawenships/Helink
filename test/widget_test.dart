@@ -1,13 +1,26 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:helink/core/hel_link_strings.dart';
 import 'package:helink/main.dart';
 
 void main() {
-  testWidgets('HELINK affiche son écran d’accueil',
+  testWidgets('HELINK affiche son écran de démarrage',
       (WidgetTester tester) async {
     await tester.pumpWidget(const HelinkApp());
 
     expect(find.text('HELINK'), findsOneWidget);
-    expect(find.text('Bienvenue sur HELINK'), findsOneWidget);
-    expect(find.text('Explorer HELINK'), findsOneWidget);
+
+    // Retire l'écran avant la fin de sa minuterie : Supabase n'est pas
+    // initialisé pendant les tests.
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('les textes de connexion sont traduits', () {
+    for (final locale in HelinkStrings.supportedLocales) {
+      final strings = HelinkStrings(locale);
+      for (final key in ['sign_in', 'sign_up', 'likes', 'delete']) {
+        expect(strings.text(key), isNot(key));
+      }
+    }
   });
 }

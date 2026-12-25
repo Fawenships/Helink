@@ -77,7 +77,14 @@ class CommunityRepository {
         .isFilter('archived_at', null)
         .order('created_at', ascending: false)
         .limit(100);
-    return List<Map<String, dynamic>>.from(rows);
+    final private = await client.rpc('helink_discoverable_private_groups');
+    return [
+      ...List<Map<String, dynamic>>.from(rows),
+      // Les administrateurs voient déjà ces groupes dans la première requête.
+      ...List<Map<String, dynamic>>.from(private).where(
+        (group) => !rows.any((row) => row['id'] == group['id']),
+      ),
+    ];
   }
 
   Future<Map<String, dynamic>> createGroup({
